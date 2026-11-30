@@ -66,7 +66,9 @@ export function clearTenantScopedLocalState(): void {
       'pressinglite_depot_start_seq_',
       'pressinglite_depot_custom_prog_',
       'pressinglite_company_depot_start_seq_',
+      'pressinglite_company_depot_start_local_',
       'pressinglite_boutique_depot_start_seq_',
+      'pressinglite_boutique_depot_start_local_',
       'pressinglite_boutique_geo_',
       'pressinglite_boutique_receipt_header_',
       'offline_member_name_',
@@ -279,8 +281,60 @@ function companyDepotStartSeqStorageKey(year: number): string {
   return `pressinglite_company_depot_start_seq_${year}`;
 }
 
+function companyDepotStartLocalPendingKey(year: number): string {
+  return `pressinglite_company_depot_start_local_${year}`;
+}
+
 function boutiqueDepotStartSeqStorageKey(boutiqueId: string, year: number): string {
   return `pressinglite_boutique_depot_start_seq_${boutiqueId}_${year}`;
+}
+
+function boutiqueDepotStartLocalPendingKey(boutiqueId: string, year: number): string {
+  return `pressinglite_boutique_depot_start_local_${boutiqueId}_${year}`;
+}
+
+export function isBoutiqueDepotStartLocalPending(
+  boutiqueId: string | null,
+  year: number = new Date().getFullYear(),
+): boolean {
+  if (!boutiqueId) return false;
+  try {
+    return localStorage.getItem(boutiqueDepotStartLocalPendingKey(boutiqueId, year)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function clearBoutiqueDepotStartLocalPending(
+  boutiqueId: string | null,
+  year: number = new Date().getFullYear(),
+): void {
+  if (!boutiqueId) return;
+  try {
+    localStorage.removeItem(boutiqueDepotStartLocalPendingKey(boutiqueId, year));
+  } catch {
+    // Ignore
+  }
+}
+
+export function isCompanyDepotStartLocalPending(
+  year: number = new Date().getFullYear(),
+): boolean {
+  try {
+    return localStorage.getItem(companyDepotStartLocalPendingKey(year)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function clearCompanyDepotStartLocalPending(
+  year: number = new Date().getFullYear(),
+): void {
+  try {
+    localStorage.removeItem(companyDepotStartLocalPendingKey(year));
+  } catch {
+    // Ignore
+  }
 }
 
 const DEFAULT_BOUTIQUE_ID_STORAGE_KEY = 'pressinglite_default_boutique_id';
@@ -324,15 +378,20 @@ export function setBoutiqueDepotStartSeq(
   boutiqueId: string | null,
   startSeq: number | null,
   year: number = new Date().getFullYear(),
+  options?: { markLocalPending?: boolean },
 ): number | null {
   if (!boutiqueId) return null;
   const key = boutiqueDepotStartSeqStorageKey(boutiqueId, year);
+  const pendingKey = boutiqueDepotStartLocalPendingKey(boutiqueId, year);
   const activePoint = getBillingPointCode();
   const pointsToSync = activePoint ? [activePoint, ''] : [''];
   try {
     if (startSeq !== null && Number.isFinite(startSeq) && startSeq >= 1) {
       const normalized = Math.max(1, Math.floor(startSeq));
       localStorage.setItem(key, String(normalized));
+      if (options?.markLocalPending) {
+        localStorage.setItem(pendingKey, '1');
+      }
       for (const pt of pointsToSync) {
         localStorage.setItem(depotStartSeqStorageKey(boutiqueId, year, pt), String(normalized));
         localStorage.setItem(depotCustomProgStorageKey(boutiqueId, year, pt), String(normalized - 1));
@@ -347,6 +406,7 @@ export function setBoutiqueDepotStartSeq(
       return normalized;
     } else {
       localStorage.removeItem(key);
+      localStorage.removeItem(pendingKey);
       for (const pt of pointsToSync) {
         localStorage.removeItem(depotStartSeqStorageKey(boutiqueId, year, pt));
         localStorage.removeItem(depotCustomProgStorageKey(boutiqueId, year, pt));
@@ -368,6 +428,7 @@ export function setBoutiqueDepotStartSeq(
 /**
  * Hydrates per-boutique starting counters from loaded `boutiques` rows into localStorage
  * so each boutique independently honors its configured counter across devices and offline.
+ * Preserves any locally saved counter that has not yet been confirmed on the server.
  */
 export function syncBoutiqueDepotStartSeqs(
   boutiques: Array<{
@@ -395,16 +456,50 @@ export function syncBoutiqueDepotStartSeqs(
           : currentYear;
       const normalized = Math.max(1, Math.floor(Number(rawNum)));
       const existing = getBoutiqueDepotStartSeq(b.id, targetYear);
+      // If a local change is still pending sync/confirmation, keep local value until server matches or syncs
+      if (isBoutiqueDepotStartLocalPending(b.id, targetYear) && existing !== null && existing !== normalized) {
+        continue;
+      }
+      clearBoutiqueDepotStartLocalPending(b.id, targetYear);
       if (existing !== normalized) {
         setBoutiqueDepotStartSeq(b.id, normalized, targetYear);
       }
     } else if (rawNum === null) {
-      // Only clear if server explicitly returned null (not undefined when migration hasn't run yet)
+      // Never wipe a locally memorized counter when the server hasn't persisted it yet
+      if (isBoutiqueDepotStartLocalPending(b.id, currentYear)) {
+        continue;
+      }
       if (getBoutiqueDepotStartSeq(b.id, currentYear) !== null) {
         setBoutiqueDepotStartSeq(b.id, null, currentYear);
       }
     }
   }
+}
+
+/**
+ * Merges locally cached boutique starting counters back onto loaded boutique rows
+ * when the remote DB returned null/undefined (e.g., offline, pending sync, or local-only cache).
+ */
+export function hydrateBoutiquesWithDepotStartSeq<
+  T extends {
+    id: string;
+    depot_start_number?: number | null;
+    depot_start_year?: number | null;
+  },
+>(boutiques: T[]): T[] {
+  const currentYear = new Date().getFullYear();
+  return boutiques.map((b) => {
+    const serverNum = b.depot_start_number;
+    const localNum = getBoutiqueDepotStartSeq(b.id, currentYear);
+    if (localNum !== null && (serverNum == null || isBoutiqueDepotStartLocalPending(b.id, currentYear))) {
+      return {
+        ...b,
+        depot_start_number: localNum,
+        depot_start_year: b.depot_start_year ?? currentYear,
+      };
+    }
+    return b;
+  });
 }
 
 function boutiqueGeoStorageKey(boutiqueId: string): string {
@@ -666,18 +761,24 @@ export function getCompanyDepotStartSeq(year: number): number | null {
 export function setCompanyDepotStartSeq(
   startSeq: number | null,
   year: number = new Date().getFullYear(),
+  options?: { markLocalPending?: boolean },
 ): number | null {
   const key = companyDepotStartSeqStorageKey(year);
+  const pendingKey = companyDepotStartLocalPendingKey(year);
   try {
     if (startSeq !== null && Number.isFinite(startSeq) && startSeq >= 1) {
       const normalized = Math.max(1, Math.floor(startSeq));
       localStorage.setItem(key, String(normalized));
+      if (options?.markLocalPending) {
+        localStorage.setItem(pendingKey, '1');
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('pressinglite:depot-start-seq-changed', { detail: normalized }));
       }
       return normalized;
     } else {
       localStorage.removeItem(key);
+      localStorage.removeItem(pendingKey);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('pressinglite:depot-start-seq-changed', { detail: null }));
       }
@@ -704,11 +805,17 @@ export function syncCompanyDepotStartSeqFromEntreprise(
         : currentYear;
     const existing = getCompanyDepotStartSeq(targetYear);
     const normalized = Math.max(1, Math.floor(Number(startSeq)));
+    if (isCompanyDepotStartLocalPending(targetYear) && existing !== null && existing !== normalized) {
+      return;
+    }
+    clearCompanyDepotStartLocalPending(targetYear);
     if (existing !== normalized) {
       setCompanyDepotStartSeq(normalized, targetYear);
     }
   } else if (startSeq === null) {
-    // Only clear if server explicitly returned null (not undefined when column doesn't exist yet)
+    if (isCompanyDepotStartLocalPending(currentYear)) {
+      return;
+    }
     if (getCompanyDepotStartSeq(currentYear) !== null) {
       setCompanyDepotStartSeq(null, currentYear);
     }
@@ -721,20 +828,40 @@ export function getDepotStartSeq(
   pointCode?: string,
 ): number | null {
   const cleanPoint = pointCode !== undefined ? normalizeBillingPointCode(pointCode) : getBillingPointCode();
-  if (boutiqueId) {
-    const boutiqueStart = getBoutiqueDepotStartSeq(boutiqueId, year);
+  let storedCurrentBoutique: string | null = null;
+  try {
+    storedCurrentBoutique = localStorage.getItem('app-current-boutique');
+  } catch {
+    storedCurrentBoutique = null;
+  }
+  const defaultBoutiqueId = getDefaultBoutiqueId();
+  const effectiveBoutiqueId = boutiqueId || storedCurrentBoutique || defaultBoutiqueId;
+
+  if (effectiveBoutiqueId) {
+    const boutiqueStart = getBoutiqueDepotStartSeq(effectiveBoutiqueId, year);
     if (boutiqueStart !== null) return boutiqueStart;
   }
   try {
-    const raw = localStorage.getItem(depotStartSeqStorageKey(boutiqueId, year, cleanPoint));
-    if (raw) {
-      const parsed = parseInt(raw, 10);
-      if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+    const candidateKeys = [
+      depotStartSeqStorageKey(effectiveBoutiqueId, year, cleanPoint),
+      ...(cleanPoint ? [depotStartSeqStorageKey(effectiveBoutiqueId, year, '')] : []),
+      ...(boutiqueId !== effectiveBoutiqueId
+        ? [
+            depotStartSeqStorageKey(boutiqueId, year, cleanPoint),
+            ...(cleanPoint ? [depotStartSeqStorageKey(boutiqueId, year, '')] : []),
+          ]
+        : []),
+    ];
+    for (const k of candidateKeys) {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        const parsed = parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+      }
     }
   } catch {
     // Ignore localStorage error
   }
-  const defaultBoutiqueId = getDefaultBoutiqueId();
   if (!boutiqueId || (defaultBoutiqueId && boutiqueId === defaultBoutiqueId)) {
     return getCompanyDepotStartSeq(year);
   }
@@ -772,9 +899,23 @@ export function setDepotStartSeq(
   }
 }
 
-function getDepotCustomProgSeq(boutiqueId: string | null, year: number, pointCode: string): number {
+function resolveEffectiveBoutiqueIdForCounter(boutiqueId: string | null): string | null {
+  if (boutiqueId) return boutiqueId;
   try {
-    const raw = localStorage.getItem(depotCustomProgStorageKey(boutiqueId, year, pointCode));
+    const stored = localStorage.getItem('app-current-boutique');
+    if (stored) return stored;
+  } catch {
+    // Ignore
+  }
+  return getDefaultBoutiqueId();
+}
+
+function getDepotCustomProgSeq(boutiqueId: string | null, year: number, pointCode: string): number {
+  const effectiveBid = resolveEffectiveBoutiqueIdForCounter(boutiqueId);
+  try {
+    const raw =
+      localStorage.getItem(depotCustomProgStorageKey(effectiveBid, year, pointCode)) ??
+      (effectiveBid !== boutiqueId ? localStorage.getItem(depotCustomProgStorageKey(boutiqueId, year, pointCode)) : null);
     if (!raw) return 0;
     return parseInt(raw, 10) || 0;
   } catch {
@@ -783,9 +924,10 @@ function getDepotCustomProgSeq(boutiqueId: string | null, year: number, pointCod
 }
 
 function setDepotCustomProgSeq(boutiqueId: string | null, year: number, pointCode: string, val: number): void {
+  const effectiveBid = resolveEffectiveBoutiqueIdForCounter(boutiqueId);
   try {
     localStorage.setItem(
-      depotCustomProgStorageKey(boutiqueId, year, pointCode),
+      depotCustomProgStorageKey(effectiveBid, year, pointCode),
       String(Math.max(0, Math.floor(val))),
     );
   } catch {

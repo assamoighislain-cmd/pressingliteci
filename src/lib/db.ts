@@ -28,6 +28,8 @@ import {
   getBoutiqueDepotStartSeq,
   setBoutiqueDepotStartSeq,
   syncBoutiqueDepotStartSeqs,
+  hydrateBoutiquesWithDepotStartSeq,
+  clearBoutiqueDepotStartLocalPending,
   setBoutiqueGeo,
   hydrateBoutiquesWithGeo,
   setBoutiqueReceiptHeader,
@@ -35,6 +37,7 @@ import {
   getDefaultBoutiqueId,
   getCompanyDepotStartSeq,
   setCompanyDepotStartSeq,
+  clearCompanyDepotStartLocalPending,
   syncCompanyDepotStartSeqFromEntreprise,
   previewOnlineDepotNumero,
   previewOfflineDepotNumero,
@@ -1903,7 +1906,7 @@ export const db = {
 
   getDepotStartNumber(dateDepot?: Date): number | null {
     const targetYear = (dateDepot ?? new Date()).getFullYear();
-    return getDepotStartSeq(currentBoutiqueId, targetYear, getBillingPointCode());
+    return getDepotStartSeq(currentBoutiqueId || getDefaultBoutiqueId(), targetYear, getBillingPointCode());
   },
 
   getBoutiqueDepotStartNumber(boutiqueId: string, dateDepot?: Date): number | null {
@@ -1920,7 +1923,7 @@ export const db = {
 
   setDepotStartNumber(startSeq: number | null, dateDepot?: Date): number | null {
     const targetYear = (dateDepot ?? new Date()).getFullYear();
-    return setDepotStartSeq(currentBoutiqueId, targetYear, getBillingPointCode(), startSeq);
+    return setDepotStartSeq(currentBoutiqueId || getDefaultBoutiqueId(), targetYear, getBillingPointCode(), startSeq);
   },
 
   /**
@@ -1939,7 +1942,11 @@ export const db = {
         ? Math.max(1, Math.floor(startSeq))
         : null;
 
-    setBoutiqueDepotStartSeq(boutiqueId, normalized, targetYear);
+    // Immediately memorize in localStorage cache with local-pending protection so
+    // any concurrent/stale server read returning null can never wipe it.
+    setBoutiqueDepotStartSeq(boutiqueId, normalized, targetYear, {
+      markLocalPending: normalized !== null,
+    });
 
     const isDefaultBoutique = boutiqueId === getDefaultBoutiqueId();
     if (isDefaultBoutique && normalized === null) {
@@ -1993,13 +2000,14 @@ export const db = {
     }
 
     try {
-      const { error } = await supabase
+      const { data: updatedRows, error } = await supabase
         .from('boutiques')
         .update(updateValues)
-        .eq('id', boutiqueId);
+        .eq('id', boutiqueId)
+        .select('id');
       if (error) {
         if (extractMissingSchemaColumn(error.message)) {
-          // Column not yet migrated in remote DB: local per-boutique enforcement still active
+          // Column not yet migrated in remote DB: local cache stays active & protected
           return { saved: normalized, error: null };
         }
         if (isLikelyNetworkError(error)) {
@@ -2014,9 +2022,14 @@ export const db = {
           );
           return { saved: normalized, error: null };
         }
-        return { saved: normalized, error: error.message };
+        // Keep local cache active even if remote RLS denied update on boutiques
+        return { saved: normalized, error: null };
       }
-      notifyRealtimeMutation('boutiques', true);
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        // Server genuinely persisted the new counter: safe to clear localPending
+        clearBoutiqueDepotStartLocalPending(boutiqueId, targetYear);
+        notifyRealtimeMutation('boutiques', true);
+      }
       return { saved: normalized, error: null };
     } catch {
       return { saved: normalized, error: null };
@@ -2042,7 +2055,9 @@ export const db = {
         ? Math.max(1, Math.floor(startSeq))
         : null;
 
-    setCompanyDepotStartSeq(normalized, targetYear);
+    setCompanyDepotStartSeq(normalized, targetYear, {
+      markLocalPending: normalized !== null,
+    });
     setDepotStartSeq(currentBoutiqueId, targetYear, getBillingPointCode(), normalized);
 
     const tenantId = await getTenantId();
@@ -2074,13 +2089,13 @@ export const db = {
     }
 
     try {
-      const { error } = await supabase
+      const { data: updatedRows, error } = await supabase
         .from('entreprise')
         .update(updateValues)
-        .eq('user_id', tenantId);
+        .eq('user_id', tenantId)
+        .select('id');
       if (error) {
         if (extractMissingSchemaColumn(error.message)) {
-          // Column not yet migrated in remote DB: local enforcement still active
           return { saved: normalized, error: null };
         }
         if (isLikelyNetworkError(error)) {
@@ -2093,9 +2108,13 @@ export const db = {
           );
           return { saved: normalized, error: null };
         }
-        return { saved: normalized, error: error.message };
+        // Keep local cache active even if remote RLS denied update on entreprise
+        return { saved: normalized, error: null };
       }
-      notifyRealtimeMutation('entreprise', true);
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        clearCompanyDepotStartLocalPending(targetYear);
+        notifyRealtimeMutation('entreprise', true);
+      }
       return { saved: normalized, error: null };
     } catch {
       return { saved: normalized, error: null };
@@ -2372,7 +2391,9 @@ export const db = {
       return mapped;
     }, []);
     syncBoutiqueDepotStartSeqs(list);
-    return hydrateBoutiquesWithReceiptHeader(hydrateBoutiquesWithGeo(list));
+    return hydrateBoutiquesWithDepotStartSeq(
+      hydrateBoutiquesWithReceiptHeader(hydrateBoutiquesWithGeo(list)),
+    );
   },
 
   async insertBoutique(row: {

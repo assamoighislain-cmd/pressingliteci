@@ -15,6 +15,7 @@ import {
   setCompanyDepotStartSeq,
   setDepotStartSeq,
   syncBoutiqueDepotStartSeqs,
+  hydrateBoutiquesWithDepotStartSeq,
   hydrateBoutiquesWithGeo,
   hydrateBoutiquesWithReceiptHeader,
 } from '@/lib/dbOfflineHelpers';
@@ -149,7 +150,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   function applyBoutiquesList(bsInput: Boutique[], memberBoutiqueId: string | null) {
     syncBoutiqueDepotStartSeqs(bsInput);
-    const hydrated = hydrateBoutiquesWithReceiptHeader(hydrateBoutiquesWithGeo(bsInput));
+    const hydrated = hydrateBoutiquesWithDepotStartSeq(
+      hydrateBoutiquesWithReceiptHeader(hydrateBoutiquesWithGeo(bsInput)),
+    );
     const { list, selected } = resolveInitialBoutiqueSelection(hydrated, memberBoutiqueId);
     setBoutiques(list);
     setCurrentBoutique(selected);
@@ -178,7 +181,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setCurrentBoutique(null);
       return [];
     }
-    const bs = hydrateBoutiquesWithReceiptHeader(hydrateBoutiquesWithGeo((data as unknown as Boutique[]) ?? []));
+    const bs = hydrateBoutiquesWithDepotStartSeq(
+      hydrateBoutiquesWithReceiptHeader(hydrateBoutiquesWithGeo((data as unknown as Boutique[]) ?? [])),
+    );
     applyBoutiquesList(bs, memberBoutiqueId);
     return bs;
   }
