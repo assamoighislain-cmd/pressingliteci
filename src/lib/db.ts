@@ -2031,8 +2031,9 @@ export const db = {
     startSeq: number | null,
     dateDepot?: Date,
   ): Promise<{ saved: number | null; error: string | null }> {
-    if (currentBoutiqueId) {
-      return this.saveBoutiqueDepotStartNumber(currentBoutiqueId, startSeq, dateDepot);
+    const targetBoutiqueId = currentBoutiqueId || getDefaultBoutiqueId();
+    if (targetBoutiqueId) {
+      return this.saveBoutiqueDepotStartNumber(targetBoutiqueId, startSeq, dateDepot);
     }
 
     const targetYear = (dateDepot ?? new Date()).getFullYear();

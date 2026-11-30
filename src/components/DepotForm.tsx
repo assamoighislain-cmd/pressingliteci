@@ -198,7 +198,7 @@ function clearDepotDraft(storageKey: string): void {
 export default function DepotForm({ onDone }: { onDone: () => void }) {
   const { t, lang } = useI18n();
   const { role, currentBoutique, reloadBoutiques } = useAuth();
-  const canManageCounter = !role || role === 'admin' || role === 'gerant';
+  const canManageCounter = !role || role === 'admin' || role === 'gerant' || role === 'commercial';
   const draftStorageKey = getDepotDraftKey(currentBoutique?.id);
   const initialDraftRef = useRef<DepotDraftStorage | null | undefined>(undefined);
   if (initialDraftRef.current === undefined) {
@@ -1568,7 +1568,12 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
                     e.preventDefault();
                     const parsed = parseInt(startSeqInput, 10);
                     if (!Number.isFinite(parsed) || parsed < 1) return;
-                    const { saved } = await db.saveEnforcedDepotStartNumber(parsed, dateDepotEffective);
+                    const { saved, error: saveErr } = await db.saveEnforcedDepotStartNumber(parsed, dateDepotEffective);
+                    if (saveErr) {
+                      setError(saveErr);
+                      return;
+                    }
+                    setError(null);
                     setDepotStartSeqState(saved);
                     refreshNextPreview();
                     void reloadBoutiques();
@@ -1588,7 +1593,12 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
                   onClick={async () => {
                     const parsed = parseInt(startSeqInput, 10);
                     if (!Number.isFinite(parsed) || parsed < 1) return;
-                    const { saved } = await db.saveEnforcedDepotStartNumber(parsed, dateDepotEffective);
+                    const { saved, error: saveErr } = await db.saveEnforcedDepotStartNumber(parsed, dateDepotEffective);
+                    if (saveErr) {
+                      setError(saveErr);
+                      return;
+                    }
+                    setError(null);
                     setDepotStartSeqState(saved);
                     refreshNextPreview();
                     void reloadBoutiques();
@@ -1603,7 +1613,12 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
                   <button
                     type="button"
                     onClick={async () => {
-                      await db.saveEnforcedDepotStartNumber(null, dateDepotEffective);
+                      const { error: saveErr } = await db.saveEnforcedDepotStartNumber(null, dateDepotEffective);
+                      if (saveErr) {
+                        setError(saveErr);
+                        return;
+                      }
+                      setError(null);
                       setDepotStartSeqState(null);
                       setStartSeqInput('');
                       refreshNextPreview();
