@@ -8,7 +8,7 @@ import { usePushNotifications, playApprovalSound, notifyCompanyDemoLicencePush }
 import { notifyRealtimeMutation } from '@/lib/realtimeSync';
 import { buildWhatsAppUrl } from '@/types';
 import { createOrAttachCompanyMember, generateTemporaryPassword, adminResetMemberPassword, verifyMemberLogin, buildMemberPasswordResetSql, adminDeleteMemberAccount } from '@/lib/memberCreator';
-import { Building2, UserPlus, Crown, Loader2, X, Check, Shield, Mail, Users, ChevronDown, ChevronRight, Trash2, UserCog, Pencil, Phone, User, KeyRound, Calendar, Plus, Ban, Copy, TrendingUp, AlertTriangle, Clock, BarChart3, UserCheck, Search, Filter, ArrowUpDown, MapPin, Navigation, Activity, ShoppingBag, Package, Store, DollarSign, ArrowDownUp, MessageCircle, Send, ExternalLink, BellRing, BellOff, Volume2, Truck, ArrowRightLeft, Lock, Eye, EyeOff, Sparkles, Calculator } from 'lucide-react';
+import { Building2, UserPlus, Crown, Loader2, X, Check, Shield, Mail, Users, ChevronDown, ChevronRight, Trash2, UserCog, Pencil, Phone, User, KeyRound, Calendar, Plus, Ban, Copy, TrendingUp, AlertTriangle, Clock, BarChart3, UserCheck, Search, Filter, ArrowUpDown, MapPin, Navigation, Activity, ShoppingBag, Package, Store, DollarSign, ArrowDownUp, MessageCircle, Send, ExternalLink, BellRing, BellOff, Volume2, Truck, ArrowRightLeft, Lock, Eye, EyeOff, Sparkles, Calculator, Eraser } from 'lucide-react';
 
 type WhatsAppTemplateType = 'approval' | 'licence' | 'reminder' | 'custom';
 
@@ -159,6 +159,12 @@ export default function SuperAdminPage() {
     confirmLabel: string;
     onConfirm: () => Promise<void>;
   } | null>(null);
+  const [purgeSalesFallback, setPurgeSalesFallback] = useState<{
+    entrepriseId: number;
+    nom: string;
+    sql: string;
+  } | null>(null);
+  const [copiedPurgeSql, setCopiedPurgeSql] = useState(false);
   const [showLicenceModal, setShowLicenceModal] = useState<number | null>(null);
   const [licenceType, setLicenceType] = useState<'demo' | 'annuelle'>('demo');
   const [licenceStart, setLicenceStart] = useState('');
@@ -933,6 +939,129 @@ export default function SuperAdminPage() {
           : `Permanently delete company "${nom}" and ALL its data (clients, deposits, items, shops, licenses, members)? This action is irreversible.`,
       confirmLabel: lang === 'fr' ? 'Supprimer définitivement' : 'Delete permanently',
       onConfirm: () => executeDeleteEntreprise(entrepriseId, nom),
+    });
+  }
+
+  function buildPurgeSalesSql(entrepriseId: number, entrepriseNom: string): string {
+    const safeComment = entrepriseNom.replace(/[\r\n]/g, ' ').trim();
+    const safeId = Math.trunc(Number(entrepriseId));
+    return `-- Suppression de toutes les ventes pour : ${safeComment} (id=${safeId})
+DO $$
+DECLARE
+  v_tenant_uid uuid;
+BEGIN
+  SELECT user_id INTO v_tenant_uid FROM public.entreprise WHERE id = ${safeId};
+  IF v_tenant_uid IS NULL THEN
+    RAISE EXCEPTION 'Entreprise introuvable (id=${safeId})';
+  END IF;
+
+  IF to_regclass('public.depot_avances') IS NOT NULL THEN
+    DELETE FROM public.depot_avances
+    WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid
+       OR depot_id IN (SELECT id FROM public.depots WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid);
+  END IF;
+  IF to_regclass('public.depot_articles') IS NOT NULL THEN
+    DELETE FROM public.depot_articles
+    WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid
+       OR depot_id IN (SELECT id FROM public.depots WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid);
+  END IF;
+  IF to_regclass('public.fidelite_history') IS NOT NULL THEN
+    DELETE FROM public.fidelite_history
+    WHERE tenant_id = v_tenant_uid
+       OR depot_id IN (SELECT id FROM public.depots WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid);
+  END IF;
+  IF to_regclass('public.fidelite_points') IS NOT NULL THEN
+    UPDATE public.fidelite_points SET total_points = 0, updated_at = now()
+    WHERE tenant_id = v_tenant_uid
+       OR client_id IN (SELECT id FROM public.clients WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid);
+  END IF;
+  IF to_regclass('public.commission_versements') IS NOT NULL THEN
+    DELETE FROM public.commission_versements WHERE tenant_id = v_tenant_uid;
+  END IF;
+  IF to_regclass('public.bons_reduction') IS NOT NULL THEN
+    UPDATE public.bons_reduction SET usage_count = 0 WHERE tenant_id = v_tenant_uid;
+  END IF;
+  IF to_regclass('public.depots') IS NOT NULL THEN
+    DELETE FROM public.depots
+    WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid
+       OR client_id IN (SELECT id FROM public.clients WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid);
+  END IF;
+  IF to_regclass('public.depot_counter') IS NOT NULL THEN
+    UPDATE public.depot_counter SET counter = 0 WHERE tenant_id = v_tenant_uid OR user_id = v_tenant_uid;
+  END IF;
+END $$;`;
+  }
+
+  async function executePurgeEntrepriseSales(entrepriseId: number, nom: string) {
+    if (!isOnline) return;
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const { data, error: rpcError } = await supabase.rpc('purge_entreprise_sales', {
+        p_entreprise_id: entrepriseId,
+      });
+
+      if (rpcError) {
+        const msg = rpcError.message || '';
+        const isMissingRpc =
+          rpcError.code === '42883' ||
+          rpcError.code === 'PGRST202' ||
+          /purge_entreprise_sales|could not find the function|does not exist/i.test(msg);
+
+        if (isMissingRpc) {
+          setCopiedPurgeSql(false);
+          setPurgeSalesFallback({
+            entrepriseId,
+            nom,
+            sql: buildPurgeSalesSql(entrepriseId, nom),
+          });
+          return;
+        }
+
+        setError(msg || (lang === 'fr' ? `Impossible de vider les ventes de « ${nom} ».` : `Unable to purge sales for "${nom}".`));
+        return;
+      }
+
+      const result = (data ?? {}) as {
+        depots_deleted?: number;
+        articles_deleted?: number;
+        avances_deleted?: number;
+      };
+      notifyRealtimeMutation('depots', true);
+      notifyRealtimeMutation('depot_articles', true);
+      notifyRealtimeMutation('depot_avances', true);
+      setSuccess(
+        lang === 'fr'
+          ? `Toutes les ventes de « ${nom} » ont été supprimées (${result.depots_deleted ?? 0} dépôts, ${result.articles_deleted ?? 0} lignes articles, ${result.avances_deleted ?? 0} avances).`
+          : `All sales for "${nom}" have been deleted (${result.depots_deleted ?? 0} deposits, ${result.articles_deleted ?? 0} item lines, ${result.avances_deleted ?? 0} advances).`,
+      );
+      await loadEntreprises(true);
+      if (usageStats.length > 0) {
+        await loadUsageStats();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : (lang === 'fr' ? 'Erreur lors de la suppression des ventes' : 'Error purging sales'),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handlePurgeEntrepriseSales(entrepriseId: number, nom: string) {
+    if (!isOnline) return;
+    setConfirmAction({
+      title: lang === 'fr' ? 'Vider toutes les ventes ?' : 'Purge all sales?',
+      message:
+        lang === 'fr'
+          ? `Supprimer définitivement TOUTES les ventes de « ${nom} » (dépôts, articles de dépôts, avances/paiements, historique fidélité et versements de commissions) ? Les clients, le catalogue, les boutiques, les licences et les comptes utilisateurs seront conservés. Cette action est irréversible.`
+          : `Permanently delete ALL sales for "${nom}" (deposits, deposit items, payments, loyalty history and commission payouts)? Clients, catalog, shops, licenses and user accounts will be preserved. This action is irreversible.`,
+      confirmLabel: lang === 'fr' ? 'Vider les ventes' : 'Purge sales',
+      onConfirm: () => executePurgeEntrepriseSales(entrepriseId, nom),
     });
   }
 
@@ -2258,6 +2387,66 @@ export default function SuperAdminPage() {
         </div>
       )}
 
+      {/* Purge sales SQL fallback modal (when RPC migration is not yet deployed) */}
+      {purgeSalesFallback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setPurgeSalesFallback(null)} />
+          <div className="relative bg-white rounded-2xl shadow-xl w-full max-w-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center">
+                  <Eraser className="w-4 h-4 text-amber-700" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    {lang === 'fr'
+                      ? `Script SQL — Vider les ventes de « ${purgeSalesFallback.nom} »`
+                      : `SQL Script — Purge sales for "${purgeSalesFallback.nom}"`}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {lang === 'fr'
+                      ? 'La fonction SQL purge_entreprise_sales n’est pas encore déployée sur Supabase.'
+                      : 'The purge_entreprise_sales SQL function is not yet deployed on Supabase.'}
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setPurgeSalesFallback(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2.5">
+              <p className="text-xs text-amber-900">
+                {lang === 'fr'
+                  ? 'Copiez ce script et exécutez-le dans Supabase → SQL Editor pour supprimer immédiatement toutes les ventes de cette entreprise tout en conservant ses clients, son catalogue et son équipe :'
+                  : 'Copy this script and run it in Supabase → SQL Editor to immediately delete all sales for this company while keeping its clients, catalog and team:'}
+              </p>
+              <pre className="text-[11px] font-mono bg-white border border-amber-200 rounded-lg p-3 overflow-x-auto text-slate-800 whitespace-pre-wrap max-h-72">{purgeSalesFallback.sql}</pre>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPurgeSalesFallback(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50"
+              >
+                {t('common.close')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(purgeSalesFallback.sql);
+                  setCopiedPurgeSql(true);
+                  setTimeout(() => setCopiedPurgeSql(false), 2000);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-white text-sm font-medium hover:bg-amber-700"
+              >
+                {copiedPurgeSql ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                {copiedPurgeSql ? (lang === 'fr' ? 'SQL copié !' : 'SQL copied!') : (lang === 'fr' ? 'Copier le SQL' : 'Copy SQL')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit member modal */}
       {editMember && (
         <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
@@ -2988,6 +3177,18 @@ export default function SuperAdminPage() {
                           WhatsApp
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          handlePurgeEntrepriseSales(e.id, e.nom);
+                        }}
+                        disabled={submitting}
+                        className="p-2 rounded-lg text-slate-300 hover:text-amber-600 hover:bg-amber-50 transition-colors disabled:opacity-50"
+                        title={lang === 'fr' ? 'Vider toutes les ventes (conserve clients, catalogue et équipe)' : 'Purge all sales (keeps clients, catalog and team)'}
+                      >
+                        <Eraser className="w-4 h-4" />
+                      </button>
                       <button
                         onClick={(ev) => {
                           ev.stopPropagation();
