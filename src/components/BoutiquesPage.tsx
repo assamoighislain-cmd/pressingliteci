@@ -21,6 +21,11 @@ import {
 } from '@/components/BoutiquesMap';
 import { resolveReceiptHeader, type Boutique, type Entreprise } from '@/types';
 import {
+  fetchBoutiquesLicenceStatuses,
+  formatLicenceTypeLabel,
+  type BoutiqueLicenceStatus,
+} from '@/lib/licences';
+import {
   Store,
   Plus,
   Edit2,
@@ -37,12 +42,20 @@ import {
   Crosshair,
   Receipt,
   Mail,
+  Lock,
+  KeyRound,
+  CreditCard,
 } from 'lucide-react';
 
-export default function BoutiquesPage() {
+interface BoutiquesPageProps {
+  onOpenLicences?: () => void;
+}
+
+export default function BoutiquesPage({ onOpenLicences }: BoutiquesPageProps = {}) {
   const { t, lang } = useI18n();
-  const { boutiques, currentBoutique, setBoutique, reloadBoutiques, role } = useAuth();
+  const { boutiques, currentBoutique, setBoutique, reloadBoutiques, role, isSuperAdmin } = useAuth();
   const [loading, setLoading] = useState(true);
+  const [licenceMap, setLicenceMap] = useState<Record<string, BoutiqueLicenceStatus>>({});
   const [showModal, setShowModal] = useState(false);
   const [editingBoutique, setEditingBoutique] = useState<Boutique | null>(null);
   const [saving, setSaving] = useState(false);
@@ -71,6 +84,15 @@ export default function BoutiquesPage() {
   useEffect(() => {
     setLoading(false);
     void db.getEntreprise().then((e) => setEntreprise(e));
+    if (!isSuperAdmin && boutiques.length > 0) {
+      void fetchBoutiquesLicenceStatuses(boutiques).then((list) => {
+        const next: Record<string, BoutiqueLicenceStatus> = {};
+        list.forEach((item) => {
+          next[item.boutique_id] = item;
+        });
+        setLicenceMap(next);
+      });
+    }
     const onRefreshTick = () => setCounterTick((v) => v + 1);
     window.addEventListener('pressinglite:depot-start-seq-changed', onRefreshTick);
     window.addEventListener('pressinglite:billing-point-changed', onRefreshTick);
@@ -82,7 +104,7 @@ export default function BoutiquesPage() {
       window.removeEventListener('pressinglite:boutique-geo-changed', onRefreshTick);
       window.removeEventListener('pressinglite:boutique-header-changed', onRefreshTick);
     };
-  }, []);
+  }, [boutiques, isSuperAdmin]);
 
   function resolveBoutiqueCoords(b: Boutique): { latitude: number; longitude: number } | null {
     void counterTick;
@@ -117,6 +139,14 @@ export default function BoutiquesPage() {
   });
 
   function openCreate() {
+    if (!isSuperAdmin) {
+      setError(
+        lang === 'fr'
+          ? 'Seul le Super Administrateur peut créer une boutique supplémentaire.'
+          : 'Only the Super Administrator can create an additional boutique.',
+      );
+      return;
+    }
     setEditingBoutique(null);
     setForm({
       nom: '',
@@ -220,6 +250,14 @@ export default function BoutiquesPage() {
           setFocusNonce((n) => n + 1);
         }
       } else {
+        if (!isSuperAdmin) {
+          setError(
+            lang === 'fr'
+              ? 'Seul le Super Administrateur peut créer une boutique supplémentaire.'
+              : 'Only the Super Administrator can create an additional boutique.',
+          );
+          return;
+        }
         const { data: created, error: insErr } = await db.insertBoutique({
           nom: form.nom.trim(),
           adresse: form.adresse.trim() || null,
@@ -249,6 +287,7 @@ export default function BoutiquesPage() {
   }
 
   async function handleDelete(b: Boutique) {
+    if (!isSuperAdmin) return;
     if (b.is_default) return;
     if (boutiques.length <= 1) return;
     const confirmMsg = lang === 'fr'
@@ -297,7 +336,7 @@ export default function BoutiquesPage() {
             <h1 className="text-2xl font-bold text-slate-900">{t('boutiques.title')}</h1>
             <p className="text-sm text-slate-500 mt-1">{t('boutiques.subtitle')}</p>
           </div>
-          {role === 'admin' && (
+          {isSuperAdmin && (
             <button
               onClick={openCreate}
               className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-sky-500 text-white text-sm font-medium hover:bg-sky-600 transition-colors shadow-sm flex-shrink-0"
@@ -307,6 +346,17 @@ export default function BoutiquesPage() {
             </button>
           )}
         </div>
+
+        {!isSuperAdmin && role === 'admin' && (
+          <div className="rounded-xl bg-sky-50 border border-sky-200/80 px-4 py-3 flex items-start gap-3">
+            <Lock className="w-4 h-4 text-sky-600 flex-shrink-0 mt-0.5" />
+            <p className="text-xs sm:text-sm text-sky-900">
+              {lang === 'fr'
+                ? 'Une boutique principale est créée automatiquement à l’ouverture de votre compte (version démo). Vous pouvez la personnaliser librement ci-dessous. Pour ajouter une boutique supplémentaire, veuillez contacter le Super Administrateur.'
+                : 'A primary boutique is automatically created when your account is opened (demo version). You can customize it below. To add an additional boutique, please contact the Super Administrator.'}
+            </p>
+          </div>
+        )}
 
         {error && (
           <div className="rounded-lg bg-red-50 border border-red-200 p-3">
@@ -423,6 +473,44 @@ export default function BoutiquesPage() {
                     )}
                   </div>
 
+                  {/* Per-Boutique Exploitation Licence Row */}
+                  {!isSuperAdmin && licenceMap[b.id] && (() => {
+                    const st = licenceMap[b.id];
+                    const expiringSoon = st.is_active && st.days_left <= 7;
+                    return (
+                      <div
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
+                          !st.is_active
+                            ? 'bg-red-50 border-red-200 text-red-700'
+                            : expiringSoon
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-emerald-50/80 border-emerald-200 text-emerald-800'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                          <KeyRound className="w-3.5 h-3.5 flex-shrink-0" />
+                          <span className="truncate font-medium">
+                            {st.is_active
+                              ? `${formatLicenceTypeLabel(st.type_licence, lang)} · ${st.date_fin ? new Date(st.date_fin).toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US') : ''}`
+                              : lang === 'fr'
+                                ? 'Licence expirée'
+                                : 'License expired'}
+                          </span>
+                        </span>
+                        {onOpenLicences && (role === 'admin' || role === 'gerant') && (
+                          <button
+                            type="button"
+                            onClick={onOpenLicences}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-current/20 text-[11px] font-semibold hover:bg-white/80 transition-colors flex-shrink-0"
+                          >
+                            <CreditCard className="w-3 h-3" />
+                            {lang === 'fr' ? 'Payer' : 'Pay'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Deposit Start Counter Badge */}
                   <div>
                     {boutiqueStart !== null ? (
@@ -480,7 +568,7 @@ export default function BoutiquesPage() {
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
-                      {!b.is_default && boutiques.length > 1 && (
+                      {isSuperAdmin && !b.is_default && boutiques.length > 1 && (
                         <button
                           onClick={() => handleDelete(b)}
                           title={t('common.delete')}

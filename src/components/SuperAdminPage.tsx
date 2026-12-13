@@ -6,9 +6,15 @@ import { useOfflineStatus } from '@/hooks/useOfflineStatus';
 import { useRealtimeSync } from '@/hooks/useRealtimeSync';
 import { usePushNotifications, playApprovalSound, notifyCompanyDemoLicencePush } from '@/hooks/usePushNotifications';
 import { notifyRealtimeMutation } from '@/lib/realtimeSync';
-import { buildWhatsAppUrl } from '@/types';
+import { buildWhatsAppUrl, type LicenceType } from '@/types';
+import {
+  BOUTIQUE_MONTHLY_PRICE_XOF,
+  formatLicenceTypeLabel,
+  getLicenceTypeBadgeClasses,
+  type LicencePaiementRecord,
+} from '@/lib/licences';
 import { createOrAttachCompanyMember, generateTemporaryPassword, adminResetMemberPassword, verifyMemberLogin, buildMemberPasswordResetSql, adminDeleteMemberAccount } from '@/lib/memberCreator';
-import { Building2, UserPlus, Crown, Loader2, X, Check, Shield, Mail, Users, ChevronDown, ChevronRight, Trash2, UserCog, Pencil, Phone, User, KeyRound, Calendar, Plus, Ban, Copy, TrendingUp, AlertTriangle, Clock, BarChart3, UserCheck, Search, Filter, ArrowUpDown, MapPin, Navigation, Activity, ShoppingBag, Package, Store, DollarSign, ArrowDownUp, MessageCircle, Send, ExternalLink, BellRing, BellOff, Volume2, Truck, ArrowRightLeft, Lock, Eye, EyeOff, Sparkles, Calculator, Eraser } from 'lucide-react';
+import { Building2, UserPlus, Crown, Loader2, X, Check, Shield, Mail, Users, ChevronDown, ChevronRight, Trash2, UserCog, Pencil, Phone, User, KeyRound, Calendar, Plus, Ban, Copy, TrendingUp, AlertTriangle, Clock, BarChart3, UserCheck, Search, Filter, ArrowUpDown, MapPin, Navigation, Activity, ShoppingBag, Package, Store, DollarSign, ArrowDownUp, MessageCircle, Send, ExternalLink, BellRing, BellOff, Volume2, Truck, ArrowRightLeft, Lock, Eye, EyeOff, Sparkles, Calculator, Eraser, Star, RefreshCw, CreditCard, CheckCircle2 } from 'lucide-react';
 
 type WhatsAppTemplateType = 'approval' | 'licence' | 'reminder' | 'custom';
 
@@ -24,13 +30,27 @@ interface Member {
 interface Licence {
   id: string;
   entreprise_id: number;
+  boutique_id?: string | null;
   cle_licence: string;
   date_debut: string;
   date_fin: string;
   statut: 'active' | 'expired' | 'revoked' | 'demo';
-  type_licence: 'demo' | 'annuelle';
+  type_licence: LicenceType;
+  duree_mois?: number | null;
   created_at: string;
   prix?: number | null;
+}
+
+interface SuperAdminBoutique {
+  id: string;
+  tenant_id: string;
+  nom: string;
+  adresse?: string | null;
+  ville?: string | null;
+  telephone?: string | null;
+  email?: string | null;
+  is_default: boolean;
+  created_at?: string;
 }
 
 interface EntrepriseRow {
@@ -41,6 +61,7 @@ interface EntrepriseRow {
   statut: 'active' | 'demo' | 'suspended' | 'pending';
   members: Member[];
   licences: Licence[];
+  boutiques: SuperAdminBoutique[];
   created_at?: string;
   latitude?: number | null;
   longitude?: number | null;
@@ -165,20 +186,31 @@ export default function SuperAdminPage() {
     sql: string;
   } | null>(null);
   const [copiedPurgeSql, setCopiedPurgeSql] = useState(false);
+  const [createBoutiqueFor, setCreateBoutiqueFor] = useState<EntrepriseRow | null>(null);
+  const [newBoutiqueNom, setNewBoutiqueNom] = useState('');
+  const [newBoutiqueVille, setNewBoutiqueVille] = useState('');
+  const [newBoutiqueAdresse, setNewBoutiqueAdresse] = useState('');
+  const [newBoutiqueTelephone, setNewBoutiqueTelephone] = useState('');
+  const [newBoutiqueEmail, setNewBoutiqueEmail] = useState('');
+  const [boutiqueMissingRpcSql, setBoutiqueMissingRpcSql] = useState<string | null>(null);
+  const [copiedBoutiqueSql, setCopiedBoutiqueSql] = useState(false);
   const [showLicenceModal, setShowLicenceModal] = useState<number | null>(null);
-  const [licenceType, setLicenceType] = useState<'demo' | 'annuelle'>('demo');
+  const [licenceType, setLicenceType] = useState<LicenceType>('mensuelle');
+  const [licenceBoutiqueId, setLicenceBoutiqueId] = useState<string>('');
   const [licenceStart, setLicenceStart] = useState('');
   const [licenceEnd, setLicenceEnd] = useState('');
   const [generatingLicence, setGeneratingLicence] = useState(false);
-  const [licencePrix, setLicencePrix] = useState('0');
+  const [licencePrix, setLicencePrix] = useState(String(BOUTIQUE_MONTHLY_PRICE_XOF));
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editLicence, setEditLicence] = useState<Licence | null>(null);
-  const [editLicenceType, setEditLicenceType] = useState<'demo' | 'annuelle'>('annuelle');
+  const [editLicenceType, setEditLicenceType] = useState<LicenceType>('mensuelle');
   const [editLicenceStart, setEditLicenceStart] = useState('');
   const [editLicenceEnd, setEditLicenceEnd] = useState('');
   const [editLicencePrix, setEditLicencePrix] = useState('');
   const [editLicenceStatut, setEditLicenceStatut] = useState<'active' | 'expired' | 'revoked' | 'demo'>('active');
   const [savingLicenceEdit, setSavingLicenceEdit] = useState(false);
+  const [licencePaiements, setLicencePaiements] = useState<LicencePaiementRecord[]>([]);
+  const [activatingPaymentId, setActivatingPaymentId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'entreprises' | 'licences' | 'join_requests' | 'usage'>('entreprises');
   const [usageStats, setUsageStats] = useState<UsageStats[]>([]);
   const [usageLoading, setUsageLoading] = useState(false);
@@ -211,7 +243,17 @@ export default function SuperAdminPage() {
   const [inlinePhones, setInlinePhones] = useState<Record<number, string>>({});
 
   const allLicences = entreprises.flatMap((e) =>
-    e.licences.map((lic) => ({ ...lic, entrepriseNom: e.nom, entrepriseEmail: e.email }))
+    e.licences.map((lic) => {
+      const matchedBoutique = lic.boutique_id
+        ? e.boutiques.find((b) => b.id === lic.boutique_id)
+        : e.boutiques.find((b) => b.is_default) ?? e.boutiques[0];
+      return {
+        ...lic,
+        entrepriseNom: e.nom,
+        entrepriseEmail: e.email,
+        boutiqueNom: matchedBoutique?.nom ?? null,
+      };
+    })
   );
 
   const now = new Date();
@@ -222,7 +264,7 @@ export default function SuperAdminPage() {
   const activeLicences = allLicences.filter((l) => isLicenceActiveStatus(l.statut));
   const expiringLicences = activeLicences.filter((l) => new Date(l.date_fin) <= in30Days && new Date(l.date_fin) >= now);
   const expiredLicences = allLicences.filter((l) => l.statut === 'expired' || (isLicenceActiveStatus(l.statut) && new Date(l.date_fin) < now));
-  const annualLicences = allLicences.filter((l) => l.type_licence === 'annuelle');
+  const paidLicences = allLicences.filter((l) => l.type_licence !== 'demo');
   const demoLicences = allLicences.filter((l) => l.type_licence === 'demo' || l.statut === 'demo');
   const revokedLicences = allLicences.filter((l) => l.statut === 'revoked');
 
@@ -273,13 +315,15 @@ export default function SuperAdminPage() {
     if (isSuperAdmin) {
       loadEntreprises();
       loadJoinRequests();
+      loadLicencePaiements();
     }
   }, [isSuperAdmin]);
 
-  useRealtimeSync(['entreprise', 'licences', 'join_requests', 'entreprise_members'], () => {
+  useRealtimeSync(['entreprise', 'licences', 'join_requests', 'entreprise_members', 'boutiques'], () => {
     if (!isSuperAdmin || !isOnline) return;
     void loadEntreprises(true);
     void loadJoinRequests();
+    void loadLicencePaiements();
   });
 
   // Dedicated realtime listener for newly created pending companies -> immediate audible approval alert
@@ -319,6 +363,51 @@ export default function SuperAdminPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSuperAdmin, activeTab]);
+
+  async function loadLicencePaiements() {
+    try {
+      const { data, error: pErr } = await supabase
+        .from('licence_paiements')
+        .select('id, entreprise_id, tenant_id, boutique_ids, formule, duree_mois, tarif_mensuel, montant_total, devise, provider, operateur, telephone, transaction_ref, provider_transaction_id, payment_url, statut, paid_at, activated_at, created_at')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (pErr || !Array.isArray(data)) return;
+      setLicencePaiements(
+        (data as LicencePaiementRecord[]).map((row) => ({
+          ...row,
+          tarif_mensuel: Number(row.tarif_mensuel),
+          montant_total: Number(row.montant_total),
+        })),
+      );
+    } catch {
+      // Table may not exist before migration is applied
+    }
+  }
+
+  async function handleSuperAdminActivatePayment(paymentId: string) {
+    if (!isOnline) return;
+    setActivatingPaymentId(paymentId);
+    setError(null);
+    setSuccess(null);
+    try {
+      const { error: rpcErr } = await supabase.rpc('activate_boutique_licences_from_payment', {
+        p_payment_id: paymentId,
+      });
+      if (rpcErr) {
+        setError(rpcErr.message);
+      } else {
+        notifyRealtimeMutation('licences', true);
+        setSuccess(
+          lang === 'fr'
+            ? 'Paiement confirmé et licence(s) boutique activée(s) automatiquement.'
+            : 'Payment confirmed and boutique license(s) activated automatically.',
+        );
+        await Promise.all([loadEntreprises(true), loadLicencePaiements()]);
+      }
+    } finally {
+      setActivatingPaymentId(null);
+    }
+  }
 
   async function loadUsageStats() {
     setUsageLoading(true);
@@ -421,7 +510,21 @@ export default function SuperAdminPage() {
           .eq('entreprise_id', e.id)
           .order('created_at', { ascending: false });
 
-        return { ...e, email: emailMap[e.user_id] ?? '—', members, licences: (licencesData as Licence[]) ?? [] };
+        // Load boutiques for this entreprise
+        const { data: boutiquesData } = await supabase
+          .from('boutiques')
+          .select('id, tenant_id, nom, adresse, ville, telephone, is_default, created_at')
+          .eq('tenant_id', e.user_id)
+          .order('is_default', { ascending: false })
+          .order('created_at', { ascending: true });
+
+        return {
+          ...e,
+          email: emailMap[e.user_id] ?? '—',
+          members,
+          licences: (licencesData as Licence[]) ?? [],
+          boutiques: (boutiquesData as SuperAdminBoutique[]) ?? [],
+        };
       }),
     );
 
@@ -452,18 +555,36 @@ export default function SuperAdminPage() {
     return base.toISOString().slice(0, 10);
   }
 
-  function addYearsIso(isoDate: string, years: number): string {
+  function addMonthsIso(isoDate: string, months: number): string {
     const base = isoDate ? new Date(`${isoDate}T00:00:00`) : new Date();
     if (Number.isNaN(base.getTime())) {
       const fallback = new Date();
-      fallback.setFullYear(fallback.getFullYear() + years);
+      fallback.setMonth(fallback.getMonth() + months);
       return fallback.toISOString().slice(0, 10);
     }
-    base.setFullYear(base.getFullYear() + years);
+    base.setMonth(base.getMonth() + months);
     return base.toISOString().slice(0, 10);
   }
 
-  function buildUniqueLicenceKey(type: 'demo' | 'annuelle'): string {
+  function addYearsIso(isoDate: string, years: number): string {
+    return addMonthsIso(isoDate, years * 12);
+  }
+
+  function computeLicenceEndForType(startIso: string, type: LicenceType): string {
+    if (type === 'demo') return addDaysIso(startIso, 30);
+    if (type === 'mensuelle') return addMonthsIso(startIso, 1);
+    if (type === 'semestrielle') return addMonthsIso(startIso, 6);
+    return addYearsIso(startIso, 1);
+  }
+
+  function defaultPriceForType(type: LicenceType): string {
+    if (type === 'demo') return '0';
+    if (type === 'mensuelle') return String(BOUTIQUE_MONTHLY_PRICE_XOF * 1);
+    if (type === 'semestrielle') return String(BOUTIQUE_MONTHLY_PRICE_XOF * 6);
+    return String(BOUTIQUE_MONTHLY_PRICE_XOF * 12);
+  }
+
+  function buildUniqueLicenceKey(type: LicenceType): string {
     const year = new Date().getFullYear();
     const bytes = new Uint8Array(4);
     if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
@@ -1065,6 +1186,186 @@ END $$;`;
     });
   }
 
+  function openCreateBoutiqueModal(ent: EntrepriseRow) {
+    setCreateBoutiqueFor(ent);
+    setNewBoutiqueNom('');
+    setNewBoutiqueVille(ent.ville ?? '');
+    setNewBoutiqueAdresse('');
+    setNewBoutiqueTelephone('');
+    setNewBoutiqueEmail('');
+    setBoutiqueMissingRpcSql(null);
+    setCopiedBoutiqueSql(false);
+    setError(null);
+  }
+
+  function sqlLiteral(val: string | null | undefined): string {
+    const clean = val?.trim();
+    if (!clean) return 'NULL';
+    return `'${clean.replace(/'/g, "''")}'`;
+  }
+
+  function buildCreateBoutiqueSql(
+    entrepriseId: number,
+    entrepriseNom: string,
+    nom: string,
+    adresse: string,
+    ville: string,
+    telephone: string,
+  ): string {
+    const safeComment = entrepriseNom.replace(/[\r\n]/g, ' ').trim();
+    const safeId = Math.trunc(Number(entrepriseId));
+    return `-- Création d'une boutique supplémentaire pour : ${safeComment} (id=${safeId})
+INSERT INTO public.boutiques (tenant_id, nom, adresse, ville, telephone, is_default)
+SELECT e.user_id, ${sqlLiteral(nom)}, ${sqlLiteral(adresse)}, ${sqlLiteral(ville)}, ${sqlLiteral(telephone)}, false
+FROM public.entreprise e
+WHERE e.id = ${safeId};`;
+  }
+
+  async function handleCreateBoutiqueForEntreprise() {
+    if (!isOnline || !createBoutiqueFor) return;
+    const cleanNom = newBoutiqueNom.trim();
+    if (!cleanNom) {
+      setError(lang === 'fr' ? 'Le nom de la boutique est obligatoire.' : 'Boutique name is required.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    setBoutiqueMissingRpcSql(null);
+
+    try {
+      const { error: rpcError } = await supabase.rpc('super_admin_create_boutique', {
+        p_entreprise_id: createBoutiqueFor.id,
+        p_nom: cleanNom,
+        p_adresse: newBoutiqueAdresse.trim() || null,
+        p_ville: newBoutiqueVille.trim() || null,
+        p_telephone: newBoutiqueTelephone.trim() || null,
+        p_email: newBoutiqueEmail.trim() || null,
+      });
+
+      if (rpcError) {
+        const msg = rpcError.message || '';
+        const isMissingRpc =
+          rpcError.code === '42883' ||
+          rpcError.code === 'PGRST202' ||
+          /super_admin_create_boutique|could not find the function|does not exist/i.test(msg);
+
+        if (isMissingRpc) {
+          // Try direct insert if RLS already allows Super Admin
+          const { error: directErr } = await supabase.from('boutiques').insert({
+            tenant_id: createBoutiqueFor.user_id,
+            nom: cleanNom,
+            adresse: newBoutiqueAdresse.trim() || null,
+            ville: newBoutiqueVille.trim() || null,
+            telephone: newBoutiqueTelephone.trim() || null,
+            is_default: createBoutiqueFor.boutiques.length === 0,
+          });
+          if (directErr) {
+            setBoutiqueMissingRpcSql(
+              buildCreateBoutiqueSql(
+                createBoutiqueFor.id,
+                createBoutiqueFor.nom,
+                cleanNom,
+                newBoutiqueAdresse,
+                newBoutiqueVille,
+                newBoutiqueTelephone,
+              ),
+            );
+            return;
+          }
+        } else {
+          setError(msg || (lang === 'fr' ? 'Impossible de créer cette boutique.' : 'Unable to create boutique.'));
+          return;
+        }
+      }
+
+      notifyRealtimeMutation('boutiques', true);
+      setSuccess(
+        lang === 'fr'
+          ? `Boutique supplémentaire « ${cleanNom} » créée pour ${createBoutiqueFor.nom}.`
+          : `Additional boutique "${cleanNom}" created for ${createBoutiqueFor.nom}.`,
+      );
+      setCreateBoutiqueFor(null);
+      await loadEntreprises(true);
+      if (usageStats.length > 0) {
+        await loadUsageStats();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : (lang === 'fr' ? 'Erreur lors de la création de la boutique' : 'Error creating boutique'),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function executeDeleteBoutiqueForEntreprise(boutique: SuperAdminBoutique, entNom: string) {
+    if (!isOnline) return;
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const { error: rpcError } = await supabase.rpc('super_admin_delete_boutique', {
+        p_boutique_id: boutique.id,
+      });
+
+      if (rpcError) {
+        const msg = rpcError.message || '';
+        const isMissingRpc =
+          rpcError.code === '42883' ||
+          rpcError.code === 'PGRST202' ||
+          /super_admin_delete_boutique|could not find the function|does not exist/i.test(msg);
+
+        if (isMissingRpc) {
+          const { error: directErr } = await supabase.from('boutiques').delete().eq('id', boutique.id);
+          if (directErr) {
+            setError(directErr.message);
+            return;
+          }
+        } else {
+          setError(msg);
+          return;
+        }
+      }
+
+      notifyRealtimeMutation('boutiques', true);
+      setSuccess(
+        lang === 'fr'
+          ? `Boutique « ${boutique.nom} » supprimée de ${entNom}.`
+          : `Boutique "${boutique.nom}" removed from ${entNom}.`,
+      );
+      await loadEntreprises(true);
+      if (usageStats.length > 0) {
+        await loadUsageStats();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : (lang === 'fr' ? 'Erreur lors de la suppression de la boutique' : 'Error deleting boutique'),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleDeleteBoutiqueForEntreprise(boutique: SuperAdminBoutique, entNom: string) {
+    if (!isOnline || boutique.is_default) return;
+    setConfirmAction({
+      title: lang === 'fr' ? 'Supprimer cette boutique ?' : 'Delete this boutique?',
+      message:
+        lang === 'fr'
+          ? `Supprimer la boutique « ${boutique.nom} » de l'entreprise « ${entNom} » ? Les données déjà enregistrées seront conservées mais ne seront plus rattachées à cette boutique.`
+          : `Delete boutique "${boutique.nom}" from "${entNom}"? Existing records will be kept but no longer linked to this boutique.`,
+      confirmLabel: lang === 'fr' ? 'Supprimer la boutique' : 'Delete boutique',
+      onConfirm: () => executeDeleteBoutiqueForEntreprise(boutique, entNom),
+    });
+  }
+
   function getEntreprisePhone(e: EntrepriseRow): string {
     if (e.telephone?.trim()) return e.telephone.trim();
     const adminMember = e.members.find((m) => m.role === 'admin' && m.contact?.trim());
@@ -1092,7 +1393,7 @@ END $$;`;
       }
       if (template === 'licence') {
         const licLines = activeLic
-          ? `\nClé de licence : *${activeLic.cle_licence}*\nType : ${activeLic.type_licence === 'demo' ? 'Démo' : 'Annuelle'}\nValidité : du ${activeLic.date_debut} au *${activeLic.date_fin}*`
+          ? `\nClé de licence : *${activeLic.cle_licence}*\nType : ${formatLicenceTypeLabel(activeLic.type_licence, 'fr')}\nValidité : du ${activeLic.date_debut} au *${activeLic.date_fin}*`
           : '';
         return `${header}\nBonjour *${e.nom}*,\n\nVoici les informations de votre licence d'exploitation *PressingLite* :${licLines}\n\nAccès plateforme : ${appUrl}\nMerci de votre confiance !`;
       }
@@ -1108,7 +1409,7 @@ END $$;`;
       }
       if (template === 'licence') {
         const licLines = activeLic
-          ? `\nLicense Key: *${activeLic.cle_licence}*\nType: ${activeLic.type_licence === 'demo' ? 'Demo' : 'Annual'}\nValidity: ${activeLic.date_debut} to *${activeLic.date_fin}*`
+          ? `\nLicense Key: *${activeLic.cle_licence}*\nType: ${formatLicenceTypeLabel(activeLic.type_licence, 'en')}\nValidity: ${activeLic.date_debut} to *${activeLic.date_fin}*`
           : '';
         return `${header}\nHello *${e.nom}*,\n\nHere are your *PressingLite* license details:${licLines}\n\nWorkspace URL: ${appUrl}\nThank you for choosing PressingLite!`;
       }
@@ -1379,34 +1680,35 @@ END $$;`;
     }
   }
 
-  function openLicenceModal(entrepriseId: number) {
+  function openLicenceModal(entrepriseId: number, targetBoutiqueId?: string) {
     const ent = entreprises.find((e) => e.id === entrepriseId);
     const hasExistingDemo = ent?.licences.some((l) => l.type_licence === 'demo');
-    const defaultType: 'demo' | 'annuelle' = hasExistingDemo ? 'annuelle' : 'demo';
+    const defaultType: LicenceType = hasExistingDemo ? 'mensuelle' : 'demo';
+    const defaultBoutique =
+      targetBoutiqueId ??
+      ent?.boutiques.find((b) => b.is_default)?.id ??
+      ent?.boutiques[0]?.id ??
+      '';
     const today = new Date().toISOString().slice(0, 10);
     setLicenceType(defaultType);
+    setLicenceBoutiqueId(defaultBoutique);
     setLicenceStart(today);
-    setLicenceEnd(defaultType === 'demo' ? addDaysIso(today, 30) : addYearsIso(today, 1));
-    setLicencePrix(defaultType === 'demo' ? '0' : '100000');
+    setLicenceEnd(computeLicenceEndForType(today, defaultType));
+    setLicencePrix(defaultPriceForType(defaultType));
     setShowLicenceModal(entrepriseId);
   }
 
-  function handleSelectLicenceType(nextType: 'demo' | 'annuelle') {
+  function handleSelectLicenceType(nextType: LicenceType) {
     setLicenceType(nextType);
     const baseStart = licenceStart || new Date().toISOString().slice(0, 10);
-    if (nextType === 'demo') {
-      setLicenceEnd(addDaysIso(baseStart, 30));
-      setLicencePrix('0');
-    } else {
-      setLicenceEnd(addYearsIso(baseStart, 1));
-      setLicencePrix('100000');
-    }
+    setLicenceEnd(computeLicenceEndForType(baseStart, nextType));
+    setLicencePrix(defaultPriceForType(nextType));
   }
 
   function handleLicenceStartChange(nextStart: string) {
     setLicenceStart(nextStart);
     if (!nextStart) return;
-    setLicenceEnd(licenceType === 'demo' ? addDaysIso(nextStart, 30) : addYearsIso(nextStart, 1));
+    setLicenceEnd(computeLicenceEndForType(nextStart, licenceType));
   }
 
   async function handleGenerateLicence(entrepriseId: number) {
@@ -1418,32 +1720,81 @@ END $$;`;
     try {
       const newKey = buildUniqueLicenceKey(licenceType);
       const parsedPrix = parseFloat(licencePrix) || 0;
+      const dureeMois =
+        licenceType === 'annuelle' ? 12 : licenceType === 'semestrielle' ? 6 : 1;
+      const ent = entreprises.find((e) => e.id === entrepriseId);
+      const resolvedBoutiqueId =
+        licenceBoutiqueId ||
+        ent?.boutiques.find((b) => b.is_default)?.id ||
+        ent?.boutiques[0]?.id ||
+        null;
 
-      // Upsert on entreprise_id to cleanly respect licences_entreprise_id_uniq and persist type_licence ('demo' | 'annuelle')
-      const { error: upsertErr } = await supabase
-        .from('licences')
-        .upsert(
-          {
-            entreprise_id: entrepriseId,
+      // Check if a licence already exists for this (entreprise_id, boutique_id)
+      const existingForBoutique = ent?.licences.find((l) =>
+        resolvedBoutiqueId ? l.boutique_id === resolvedBoutiqueId : !l.boutique_id,
+      );
+
+      let saveErr: { message: string } | null = null;
+      if (existingForBoutique) {
+        const res = await supabase
+          .from('licences')
+          .update({
             cle_licence: newKey,
             date_debut: licenceStart,
             date_fin: licenceEnd,
             statut: 'active',
             type_licence: licenceType,
+            duree_mois: dureeMois,
             prix: parsedPrix,
-            created_by: user?.id ?? null,
-          },
-          { onConflict: 'entreprise_id' },
-        );
+            boutique_id: resolvedBoutiqueId,
+          })
+          .eq('id', existingForBoutique.id);
+        saveErr = res.error;
+      } else {
+        const res = await supabase.from('licences').insert({
+          entreprise_id: entrepriseId,
+          boutique_id: resolvedBoutiqueId,
+          cle_licence: newKey,
+          date_debut: licenceStart,
+          date_fin: licenceEnd,
+          statut: 'active',
+          type_licence: licenceType,
+          duree_mois: dureeMois,
+          prix: parsedPrix,
+          created_by: user?.id ?? null,
+        });
+        saveErr = res.error;
+      }
 
-      if (upsertErr) {
-        setError(upsertErr.message);
+      // Legacy DB fallback if migration hasn't added boutique_id/duree_mois yet
+      if (saveErr && /boutique_id|duree_mois|licences_entreprise_id_uniq/i.test(saveErr.message)) {
+        const legacyType = licenceType === 'demo' ? 'demo' : 'annuelle';
+        const fallbackRes = await supabase
+          .from('licences')
+          .upsert(
+            {
+              entreprise_id: entrepriseId,
+              cle_licence: newKey,
+              date_debut: licenceStart,
+              date_fin: licenceEnd,
+              statut: 'active',
+              type_licence: legacyType,
+              prix: parsedPrix,
+              created_by: user?.id ?? null,
+            },
+            { onConflict: 'entreprise_id' },
+          );
+        saveErr = fallbackRes.error;
+      }
+
+      if (saveErr) {
+        setError(saveErr.message);
       } else {
         notifyRealtimeMutation('licences', true);
         setSuccess(
-          licenceType === 'demo'
-            ? (lang === 'fr' ? 'Licence Démo générée et activée avec succès' : 'Demo license generated and activated')
-            : (lang === 'fr' ? 'Licence Annuelle générée avec succès' : 'Annual license generated successfully'),
+          lang === 'fr'
+            ? `Licence ${formatLicenceTypeLabel(licenceType, 'fr')} générée et activée avec succès`
+            : `${formatLicenceTypeLabel(licenceType, 'en')} license generated and activated`,
         );
         setShowLicenceModal(null);
         await loadEntreprises(true);
@@ -1487,7 +1838,7 @@ END $$;`;
 
   function openEditLicenceModal(lic: Licence) {
     setEditLicence(lic);
-    setEditLicenceType(lic.type_licence === 'demo' ? 'demo' : 'annuelle');
+    setEditLicenceType(lic.type_licence || 'mensuelle');
     setEditLicenceStart(lic.date_debut);
     setEditLicenceEnd(lic.date_fin);
     setEditLicencePrix(lic.prix != null ? String(lic.prix) : '');
@@ -2447,6 +2798,160 @@ END $$;`;
         </div>
       )}
 
+      {/* Create additional boutique modal (Super Admin only) */}
+      {createBoutiqueFor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setCreateBoutiqueFor(null)} />
+          <div className="relative bg-white rounded-2xl shadow-xl w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-sky-100 flex items-center justify-center">
+                  <Store className="w-4 h-4 text-sky-600" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    {lang === 'fr' ? 'Ajouter une boutique supplémentaire' : 'Add additional boutique'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {createBoutiqueFor.nom} ({createBoutiqueFor.boutiques.length}{' '}
+                    {lang === 'fr'
+                      ? `boutique${createBoutiqueFor.boutiques.length > 1 ? 's' : ''} actuelle${createBoutiqueFor.boutiques.length > 1 ? 's' : ''}`
+                      : `current shop${createBoutiqueFor.boutiques.length > 1 ? 's' : ''}`})
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setCreateBoutiqueFor(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                  {lang === 'fr' ? 'Nom de la boutique *' : 'Boutique name *'}
+                </label>
+                <div className="relative">
+                  <Store className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={newBoutiqueNom}
+                    onChange={(e) => setNewBoutiqueNom(e.target.value)}
+                    placeholder={lang === 'fr' ? 'Ex: Boutique Cocody, Agence Marcory…' : 'e.g. Downtown Branch'}
+                    className="w-full pl-10 pr-3 py-2.5 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                    {lang === 'fr' ? 'Ville' : 'City'}
+                  </label>
+                  <input
+                    type="text"
+                    value={newBoutiqueVille}
+                    onChange={(e) => setNewBoutiqueVille(e.target.value)}
+                    placeholder={lang === 'fr' ? 'Ex: Abidjan' : 'e.g. Abidjan'}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                    {lang === 'fr' ? 'Téléphone' : 'Phone'}
+                  </label>
+                  <div className="relative">
+                    <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                    <input
+                      type="tel"
+                      value={newBoutiqueTelephone}
+                      onChange={(e) => setNewBoutiqueTelephone(e.target.value)}
+                      placeholder="+225 07 00 00 00"
+                      className="w-full pl-10 pr-3 py-2.5 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                  {lang === 'fr' ? 'Adresse' : 'Address'}
+                </label>
+                <div className="relative">
+                  <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={newBoutiqueAdresse}
+                    onChange={(e) => setNewBoutiqueAdresse(e.target.value)}
+                    placeholder={lang === 'fr' ? 'Quartier, rue, repère…' : 'Street, landmark…'}
+                    className="w-full pl-10 pr-3 py-2.5 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                  {lang === 'fr' ? 'Email (optionnel)' : 'Email (optional)'}
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <input
+                    type="email"
+                    value={newBoutiqueEmail}
+                    onChange={(e) => setNewBoutiqueEmail(e.target.value)}
+                    placeholder="agence@pressing.com"
+                    className="w-full pl-10 pr-3 py-2.5 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {boutiqueMissingRpcSql && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-2">
+                <p className="text-xs font-medium text-amber-900">
+                  {lang === 'fr'
+                    ? 'La migration SQL (super_admin_create_boutique) n’est pas encore exécutée sur Supabase. Vous pouvez copier et exécuter cette requête dans Supabase → SQL Editor :'
+                    : 'The SQL migration (super_admin_create_boutique) is not yet applied on Supabase. Copy and run this query in Supabase → SQL Editor:'}
+                </p>
+                <pre className="text-[11px] font-mono bg-white border border-amber-200 rounded-lg p-2.5 overflow-x-auto text-slate-800 whitespace-pre-wrap">{boutiqueMissingRpcSql}</pre>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(boutiqueMissingRpcSql);
+                    setCopiedBoutiqueSql(true);
+                    setTimeout(() => setCopiedBoutiqueSql(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700"
+                >
+                  {copiedBoutiqueSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedBoutiqueSql ? (lang === 'fr' ? 'SQL copié !' : 'SQL copied!') : (lang === 'fr' ? 'Copier le SQL' : 'Copy SQL')}
+                </button>
+              </div>
+            )}
+
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setCreateBoutiqueFor(null)}
+                className="px-4 py-2.5 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50 transition-colors"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCreateBoutiqueForEntreprise()}
+                disabled={submitting || !newBoutiqueNom.trim()}
+                className="flex-1 px-4 py-2.5 rounded-lg bg-sky-500 text-white text-sm font-medium hover:bg-sky-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+              >
+                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                {submitting
+                  ? (lang === 'fr' ? 'Création…' : 'Creating…')
+                  : (lang === 'fr' ? 'Créer la boutique' : 'Create boutique')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit member modal */}
       {editMember && (
         <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
@@ -2551,8 +3056,8 @@ END $$;`;
             <div className="flex items-center gap-3 bg-white rounded-xl border border-slate-100 p-3">
               <div className="w-8 h-8 rounded-lg bg-sky-100 flex items-center justify-center flex-shrink-0"><KeyRound className="w-4 h-4 text-sky-600" /></div>
               <div>
-                <p className="text-lg font-bold text-slate-900">{annualLicences.length}</p>
-                <p className="text-xs text-slate-500">{lang === 'fr' ? 'Annuelles' : 'Annual'}</p>
+                <p className="text-lg font-bold text-slate-900">{paidLicences.length}</p>
+                <p className="text-xs text-slate-500">{lang === 'fr' ? 'Licences payantes' : 'Paid licenses'}</p>
               </div>
             </div>
             <div className="flex items-center gap-3 bg-white rounded-xl border border-slate-100 p-3">
@@ -2619,11 +3124,17 @@ END $$;`;
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="text-sm font-semibold text-slate-900">{lic.entrepriseNom}</p>
+                            {lic.boutiqueNom && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700">
+                                <Store className="w-3 h-3 text-slate-400" />
+                                {lic.boutiqueNom}
+                              </span>
+                            )}
                             <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getLicenceStatusBadge(daysLeft < 0 ? 'expired' : lic.statut)}`}>
                               {daysLeft < 0 ? (lang === 'fr' ? 'Expirée' : 'Expired') : getLicenceStatusLabel(lic.statut)}
                             </span>
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${lic.type_licence === 'demo' ? 'bg-sky-100 text-sky-700 border-sky-200' : 'bg-violet-100 text-violet-700 border-violet-200'}`}>
-                              {lic.type_licence === 'demo' ? (lang === 'fr' ? 'Démo' : 'Demo') : (lang === 'fr' ? 'Annuelle' : 'Annual')}
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getLicenceTypeBadgeClasses(lic.type_licence)}`}>
+                              {formatLicenceTypeLabel(lic.type_licence, lang)}
                             </span>
                           </div>
                           <div className="flex items-center gap-3 mt-1 flex-wrap">
@@ -2668,6 +3179,100 @@ END $$;`;
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Global Monnaie payments reconciliation panel */}
+          <div className="bg-white rounded-xl border border-slate-100 shadow-sm overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-emerald-600" />
+                <p className="text-sm font-semibold text-slate-700">
+                  {lang === 'fr'
+                    ? `Paiements Global Monnaie (${licencePaiements.length})`
+                    : `Global Monnaie Payments (${licencePaiements.length})`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadLicencePaiements()}
+                className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:text-sky-700"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {lang === 'fr' ? 'Actualiser' : 'Refresh'}
+              </button>
+            </div>
+            {licencePaiements.length === 0 ? (
+              <div className="py-8 text-center">
+                <CreditCard className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm text-slate-400">
+                  {lang === 'fr'
+                    ? 'Aucun paiement Global Monnaie enregistré.'
+                    : 'No Global Monnaie payments recorded yet.'}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {licencePaiements.map((p) => {
+                  const ent = entreprises.find((x) => x.id === p.entreprise_id);
+                  const boutiqueNames = (p.boutique_ids || [])
+                    .map((bid) => ent?.boutiques.find((b) => b.id === bid)?.nom || 'Boutique')
+                    .join(', ');
+                  return (
+                    <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/50">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-slate-900">
+                            {ent?.nom ?? `Entreprise #${p.entreprise_id}`}
+                          </span>
+                          <code className="text-xs font-mono text-slate-500">{p.transaction_ref}</code>
+                          <span className={`inline-flex px-2 py-0.5 rounded border text-xs font-medium ${getLicenceTypeBadgeClasses(p.formule)}`}>
+                            {formatLicenceTypeLabel(p.formule, lang)}
+                          </span>
+                          {p.statut === 'paid' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-700">
+                              <CheckCircle2 className="w-3 h-3" />
+                              {lang === 'fr' ? 'Payé & Activé' : 'Paid & Active'}
+                            </span>
+                          ) : p.statut === 'pending' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-xs font-medium text-amber-700">
+                              <Clock className="w-3 h-3" />
+                              {lang === 'fr' ? 'En attente' : 'Pending'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                              {lang === 'fr' ? 'Échoué' : 'Failed'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          <strong>{p.montant_total.toLocaleString('fr-FR')} FCFA</strong>
+                          {' · '}
+                          {boutiqueNames || `${p.boutique_ids?.length ?? 1} boutique(s)`}
+                          {p.telephone ? ` · ${p.telephone}` : ''}
+                          {' · '}
+                          {new Date(p.created_at).toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-US')}
+                        </p>
+                      </div>
+                      {p.statut === 'pending' && (
+                        <button
+                          type="button"
+                          disabled={activatingPaymentId === p.id}
+                          onClick={() => void handleSuperAdminActivatePayment(p.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-50 self-start sm:self-center flex-shrink-0"
+                        >
+                          {activatingPaymentId === p.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
+                          {lang === 'fr' ? 'Confirmer & Activer' : 'Confirm & Activate'}
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -2742,7 +3347,14 @@ END $$;`;
       )}
 
       {activeTab === 'usage' && (
-        <UsageTab stats={usageStats} loading={usageLoading} sortBy={usageSortBy} setSortBy={setUsageSortBy} lang={lang} />
+        <UsageTab
+          stats={usageStats}
+          loading={usageLoading}
+          sortBy={usageSortBy}
+          setSortBy={setUsageSortBy}
+          onRefresh={loadUsageStats}
+          lang={lang}
+        />
       )}
 
       {activeTab === 'entreprises' && <>
@@ -3120,6 +3732,10 @@ END $$;`;
                             <Users className="w-3 h-3" />
                             {e.members.length} {lang === 'fr' ? `membre${e.members.length > 1 ? 's' : ''}` : `member${e.members.length > 1 ? 's' : ''}`}
                           </span>
+                          <span className="flex items-center gap-1 text-xs text-sky-600 font-medium flex-shrink-0">
+                            <Store className="w-3 h-3" />
+                            {e.boutiques.length} {lang === 'fr' ? `boutique${e.boutiques.length > 1 ? 's' : ''}` : `shop${e.boutiques.length > 1 ? 's' : ''}`}
+                          </span>
                           {getEntreprisePhone(e) && (
                             <span className="flex items-center gap-1 text-xs text-emerald-600 font-medium flex-shrink-0">
                               <Phone className="w-3 h-3" />
@@ -3359,6 +3975,89 @@ END $$;`;
                         );
                       })()}
 
+                      {/* Boutiques section (Super Admin-only creation of extra boutiques) */}
+                      <div className="mt-3 pt-3 border-t border-slate-200">
+                        <div className="flex items-center justify-between mb-2 gap-2">
+                          <div className="flex items-center gap-2">
+                            <Store className="w-4 h-4 text-sky-600" />
+                            <p className="text-sm font-semibold text-slate-700">
+                              {lang === 'fr' ? 'Boutiques / Agences' : 'Boutiques / Branches'}
+                            </p>
+                            <span className="text-xs text-slate-400">({e.boutiques.length})</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openCreateBoutiqueModal(e)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 text-white text-xs font-medium hover:bg-sky-600 transition-colors"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            {lang === 'fr' ? 'Ajouter une boutique' : 'Add boutique'}
+                          </button>
+                        </div>
+
+                        {e.boutiques.length === 0 ? (
+                          <p className="text-xs text-slate-400 py-2 text-center bg-white rounded-lg border border-slate-100">
+                            {lang === 'fr'
+                              ? 'Aucune boutique trouvée (ou migration RLS boutiques non encore exécutée). Cliquez sur « Ajouter une boutique » pour en créer une.'
+                              : 'No boutique found (or boutiques RLS migration not applied yet). Click "Add boutique" to create one.'}
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {e.boutiques.map((b) => (
+                              <div key={b.id} className="flex items-center justify-between bg-white rounded-lg border border-slate-100 p-3 gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${b.is_default ? 'bg-amber-50 text-amber-600 border border-amber-200' : 'bg-sky-50 text-sky-600 border border-sky-100'}`}>
+                                    <Store className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <p className="text-sm font-medium text-slate-900 truncate">{b.nom}</p>
+                                      {b.is_default && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                                          <Star className="w-3 h-3" />
+                                          {lang === 'fr' ? 'Principale (Démo)' : 'Primary (Demo)'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2.5 mt-0.5 flex-wrap text-xs text-slate-400">
+                                      {b.ville && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <MapPin className="w-3 h-3" />
+                                          {[b.adresse, b.ville].filter(Boolean).join(', ')}
+                                        </span>
+                                      )}
+                                      {!b.ville && b.adresse && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <MapPin className="w-3 h-3" />
+                                          {b.adresse}
+                                        </span>
+                                      )}
+                                      {b.telephone && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <Phone className="w-3 h-3" />
+                                          {b.telephone}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                                {!b.is_default && e.boutiques.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteBoutiqueForEntreprise(b, e.nom)}
+                                    disabled={submitting}
+                                    className="p-2 rounded-lg text-slate-300 hover:text-red-500 hover:bg-red-50 transition-colors flex-shrink-0 disabled:opacity-50"
+                                    title={lang === 'fr' ? 'Supprimer cette boutique' : 'Delete this boutique'}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
                       {/* Licences section */}
                       <div className="mt-3 pt-3 border-t border-slate-200">
                         <div className="flex items-center justify-between mb-2">
@@ -3399,6 +4098,17 @@ END $$;`;
                                       </button>
                                     </div>
                                     <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                                      {(() => {
+                                        const linkedB = lic.boutique_id
+                                          ? e.boutiques.find((b) => b.id === lic.boutique_id)
+                                          : e.boutiques.find((b) => b.is_default) ?? e.boutiques[0];
+                                        return linkedB ? (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700">
+                                            <Store className="w-3 h-3 text-slate-400" />
+                                            {linkedB.nom}
+                                          </span>
+                                        ) : null;
+                                      })()}
                                       <span className="flex items-center gap-1 text-xs text-slate-400">
                                         <Calendar className="w-3 h-3" />
                                         {lic.date_debut} → {lic.date_fin}
@@ -3406,8 +4116,8 @@ END $$;`;
                                       <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getLicenceStatusBadge(lic.statut)}`}>
                                         {getLicenceStatusLabel(lic.statut)}
                                       </span>
-                                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${lic.type_licence === 'demo' ? 'bg-sky-100 text-sky-700 border-sky-200' : 'bg-violet-100 text-violet-700 border-violet-200'}`}>
-                                        {lic.type_licence === 'demo' ? (lang === 'fr' ? 'Démo 30j' : 'Demo 30d') : (lang === 'fr' ? 'Annuelle' : 'Annual')}
+                                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getLicenceTypeBadgeClasses(lic.type_licence)}`}>
+                                        {formatLicenceTypeLabel(lic.type_licence, lang)}
                                       </span>
                                     </div>
                                     {lic.prix != null && (
@@ -3465,48 +4175,64 @@ END $$;`;
       </>}
 
       {/* Generate licence modal */}
-      {showLicenceModal !== null && (
+      {showLicenceModal !== null && (() => {
+        const targetEnt = entreprises.find((e) => e.id === showLicenceModal);
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
           <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setShowLicenceModal(null)} />
           <div className="relative bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">{lang === 'fr' ? 'Générer une licence' : 'Generate a license'}</h3>
+              <h3 className="text-base font-semibold text-slate-900">{lang === 'fr' ? 'Générer une licence boutique' : 'Generate boutique license'}</h3>
               <button onClick={() => setShowLicenceModal(null)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <p className="text-xs text-slate-500">
-              {entreprises.find((e) => e.id === showLicenceModal)?.nom} — {lang === 'fr' ? 'Une clé de licence unique sera générée automatiquement.' : 'A unique license key will be generated automatically.'}
+              {targetEnt?.nom} — {lang === 'fr' ? 'Forfait 10 000 FCFA / mois par boutique.' : '10,000 FCFA / month per boutique.'}
             </p>
+            {targetEnt && targetEnt.boutiques.length > 0 && (
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                  {lang === 'fr' ? 'Boutique concernée' : 'Target boutique'}
+                </label>
+                <select
+                  value={licenceBoutiqueId}
+                  onChange={(e) => setLicenceBoutiqueId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                >
+                  {targetEnt.boutiques.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.nom}{b.is_default ? (lang === 'fr' ? ' (Principale)' : ' (Primary)') : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                {lang === 'fr' ? 'Type de licence' : 'License type'}
+                {lang === 'fr' ? 'Formule de licence' : 'License plan'}
               </label>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleSelectLicenceType('demo')}
-                  className={`px-3 py-2.5 rounded-lg border text-sm font-medium transition-all text-left ${
-                    licenceType === 'demo'
-                      ? 'border-sky-500 bg-sky-50 text-sky-700 ring-1 ring-sky-200'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="font-semibold">{lang === 'fr' ? 'Démo' : 'Demo'}</div>
-                  <div className="text-[11px] opacity-75">{lang === 'fr' ? '30 jours · 0 FCFA' : '30 days · 0 FCFA'}</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectLicenceType('annuelle')}
-                  className={`px-3 py-2.5 rounded-lg border text-sm font-medium transition-all text-left ${
-                    licenceType === 'annuelle'
-                      ? 'border-violet-500 bg-violet-50 text-violet-700 ring-1 ring-violet-200'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="font-semibold">{lang === 'fr' ? 'Annuelle' : 'Annual'}</div>
-                  <div className="text-[11px] opacity-75">{lang === 'fr' ? '1 an · 100 000 FCFA' : '1 year · 100,000 FCFA'}</div>
-                </button>
+                {([
+                  { id: 'demo' as LicenceType, titleFr: 'Démo', titleEn: 'Demo', subFr: '30 jours · 0 FCFA', subEn: '30 days · 0 FCFA' },
+                  { id: 'mensuelle' as LicenceType, titleFr: 'Mensuelle', titleEn: 'Monthly', subFr: '1 mois · 10 000 FCFA', subEn: '1 month · 10,000 FCFA' },
+                  { id: 'semestrielle' as LicenceType, titleFr: 'Semestrielle', titleEn: '6 Months', subFr: '6 mois · 60 000 FCFA', subEn: '6 months · 60,000 FCFA' },
+                  { id: 'annuelle' as LicenceType, titleFr: 'Annuelle', titleEn: 'Annual', subFr: '12 mois · 120 000 FCFA', subEn: '12 months · 120,000 FCFA' },
+                ]).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectLicenceType(opt.id)}
+                    className={`px-3 py-2 rounded-lg border text-sm font-medium transition-all text-left ${
+                      licenceType === opt.id
+                        ? 'border-sky-500 bg-sky-50 text-sky-700 ring-1 ring-sky-200'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="font-semibold">{lang === 'fr' ? opt.titleFr : opt.titleEn}</div>
+                    <div className="text-[11px] opacity-75">{lang === 'fr' ? opt.subFr : opt.subEn}</div>
+                  </button>
+                ))}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -3539,11 +4265,6 @@ END $$;`;
                 step="1000"
                 className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent"
               />
-              <p className="text-xs text-slate-400 mt-1">
-                {licenceType === 'demo'
-                  ? (lang === 'fr' ? 'Licence Démo : 0 FCFA pour 30 jours (modifiable)' : 'Demo license: 0 FCFA for 30 days (editable)')
-                  : (lang === 'fr' ? 'Par défaut : 100 000 FCFA pour les licences annuelles' : 'Default: 100,000 FCFA for annual licenses')}
-              </p>
             </div>
             <div className="flex gap-3 pt-2">
               <button
@@ -3560,14 +4281,13 @@ END $$;`;
                 {generatingLicence ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
                 {generatingLicence
                   ? (lang === 'fr' ? 'Génération…' : 'Generating…')
-                  : licenceType === 'demo'
-                    ? (lang === 'fr' ? 'Activer licence Démo' : 'Activate Demo license')
-                    : (lang === 'fr' ? 'Générer la licence' : 'Generate license')}
+                  : (lang === 'fr' ? 'Activer la licence' : 'Activate license')}
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Edit licence modal */}
       {editLicence && (
@@ -3586,39 +4306,32 @@ END $$;`;
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                {lang === 'fr' ? 'Type de licence' : 'License type'}
+                {lang === 'fr' ? 'Formule de licence' : 'License plan'}
               </label>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditLicenceType('demo');
-                    if (editLicenceStart) setEditLicenceEnd(addDaysIso(editLicenceStart, 30));
-                    setEditLicencePrix('0');
-                  }}
-                  className={`px-3 py-2 rounded-lg border text-sm font-medium transition-all ${
-                    editLicenceType === 'demo'
-                      ? 'border-sky-500 bg-sky-50 text-sky-700 ring-1 ring-sky-200'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {lang === 'fr' ? 'Démo (30 jours)' : 'Demo (30 days)'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditLicenceType('annuelle');
-                    if (editLicenceStart) setEditLicenceEnd(addYearsIso(editLicenceStart, 1));
-                    if (!editLicencePrix || editLicencePrix === '0') setEditLicencePrix('100000');
-                  }}
-                  className={`px-3 py-2 rounded-lg border text-sm font-medium transition-all ${
-                    editLicenceType === 'annuelle'
-                      ? 'border-violet-500 bg-violet-50 text-violet-700 ring-1 ring-violet-200'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {lang === 'fr' ? 'Annuelle (1 an)' : 'Annual (1 year)'}
-                </button>
+                {([
+                  { id: 'demo' as LicenceType, labelFr: 'Démo (30j)', labelEn: 'Demo (30d)' },
+                  { id: 'mensuelle' as LicenceType, labelFr: 'Mensuelle (10 000)', labelEn: 'Monthly (10,000)' },
+                  { id: 'semestrielle' as LicenceType, labelFr: 'Semestrielle (60 000)', labelEn: '6 Months (60,000)' },
+                  { id: 'annuelle' as LicenceType, labelFr: 'Annuelle (120 000)', labelEn: 'Annual (120,000)' },
+                ]).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setEditLicenceType(opt.id);
+                      if (editLicenceStart) setEditLicenceEnd(computeLicenceEndForType(editLicenceStart, opt.id));
+                      setEditLicencePrix(defaultPriceForType(opt.id));
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium transition-all ${
+                      editLicenceType === opt.id
+                        ? 'border-sky-500 bg-sky-50 text-sky-700 ring-1 ring-sky-200'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {lang === 'fr' ? opt.labelFr : opt.labelEn}
+                  </button>
+                ))}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -4083,17 +4796,74 @@ END $$;`;
   );
 }
 
+function formatUsageDateTime(
+  iso: string | null | undefined,
+  fr: boolean,
+): { dateTimeLabel: string; relativeLabel: string; daysSince: number } {
+  if (!iso) {
+    return { dateTimeLabel: '—', relativeLabel: fr ? 'Aucune donnée' : 'No data', daysSince: 9999 };
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return { dateTimeLabel: '—', relativeLabel: fr ? 'Aucune donnée' : 'No data', daysSince: 9999 };
+  }
+
+  const locale = fr ? 'fr-FR' : 'en-US';
+  const datePart = d.toLocaleDateString(locale, {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+  const timePart = d.toLocaleTimeString(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: !fr,
+  });
+  const dateTimeLabel = fr ? `${datePart} à ${timePart}` : `${datePart}, ${timePart}`;
+
+  const now = new Date();
+  const diffMs = Math.max(0, now.getTime() - d.getTime());
+  const minsSince = Math.floor(diffMs / 60000);
+  const hoursSince = Math.floor(diffMs / 3600000);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const daysSince = Math.max(0, Math.round((startOfToday - startOfTarget) / 86400000));
+
+  let relativeLabel: string;
+  if (minsSince < 2) {
+    relativeLabel = fr ? "À l'instant" : 'Just now';
+  } else if (minsSince < 60) {
+    relativeLabel = fr ? `Il y a ${minsSince} min` : `${minsSince}m ago`;
+  } else if (daysSince === 0) {
+    relativeLabel = fr ? `Aujourd'hui (il y a ${hoursSince}h)` : `Today (${hoursSince}h ago)`;
+  } else if (daysSince === 1) {
+    relativeLabel = fr ? 'Hier' : 'Yesterday';
+  } else if (daysSince < 30) {
+    relativeLabel = fr ? `Il y a ${daysSince} j` : `${daysSince}d ago`;
+  } else if (daysSince < 365) {
+    const months = Math.floor(daysSince / 30);
+    relativeLabel = fr ? `Il y a ${months} mois` : `${months}mo ago`;
+  } else {
+    const years = Math.floor(daysSince / 365);
+    relativeLabel = fr ? `Il y a ${years} an${years > 1 ? 's' : ''}` : `${years}y ago`;
+  }
+
+  return { dateTimeLabel, relativeLabel, daysSince };
+}
+
 function UsageTab({
   stats,
   loading,
   sortBy,
   setSortBy,
+  onRefresh,
   lang,
 }: {
   stats: UsageStats[];
   loading: boolean;
   sortBy: 'depots' | 'revenue' | 'clients' | 'articles' | 'activity' | 'name';
   setSortBy: (v: 'depots' | 'revenue' | 'clients' | 'articles' | 'activity' | 'name') => void;
+  onRefresh: () => void;
   lang: 'fr' | 'en';
 }) {
   const fr = lang === 'fr';
@@ -4108,6 +4878,12 @@ function UsageTab({
       case 'name': return a.ent_nom.localeCompare(b.ent_nom);
     }
   });
+
+  const mostRecentUsage = stats.reduce<UsageStats | null>((latest, cur) => {
+    if (!cur.last_activity) return latest;
+    if (!latest || !latest.last_activity) return cur;
+    return new Date(cur.last_activity).getTime() > new Date(latest.last_activity).getTime() ? cur : latest;
+  }, null);
 
   const totals = {
     depots: stats.reduce((s, e) => s + e.total_depots, 0),
@@ -4140,8 +4916,42 @@ function UsageTab({
     );
   }
 
+  const latestFormatted = mostRecentUsage ? formatUsageDateTime(mostRecentUsage.last_activity, fr) : null;
+
   return (
     <div className="space-y-4">
+      {/* Last software usage banner */}
+      {mostRecentUsage && latestFormatted && (
+        <div className="bg-white rounded-xl border border-sky-200/80 shadow-sm p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center flex-shrink-0">
+              <Clock className="w-5 h-5 text-sky-600" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
+                {fr ? 'Dernière utilisation du logiciel' : 'Last software usage'}
+              </p>
+              <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                <span className="text-sm sm:text-base font-bold text-slate-900 font-mono">
+                  {latestFormatted.dateTimeLabel}
+                </span>
+                <span className="text-xs text-slate-500">
+                  — <strong className="font-semibold text-slate-700">{mostRecentUsage.ent_nom}</strong> ({latestFormatted.relativeLabel})
+                </span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors flex-shrink-0 self-start sm:self-auto"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            {fr ? 'Actualiser' : 'Refresh'}
+          </button>
+        </div>
+      )}
+
       {/* KPI cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <div className="p-4 rounded-xl border border-slate-100 bg-white">
@@ -4230,14 +5040,14 @@ function UsageTab({
             <option value="revenue">{fr ? 'Plus grand CA' : 'Highest revenue'}</option>
             <option value="clients">{fr ? 'Plus de clients' : 'Most clients'}</option>
             <option value="articles">{fr ? 'Plus d\'articles' : 'Most items'}</option>
-            <option value="activity">{fr ? 'Activité récente' : 'Recent activity'}</option>
+            <option value="activity">{fr ? 'Dernière utilisation (récent → ancien)' : 'Last used (recent → old)'}</option>
             <option value="name">{fr ? 'Nom A→Z' : 'Name A→Z'}</option>
           </select>
         </div>
       </div>
 
       {/* Usage table — desktop */}
-      <div className="hidden sm:block bg-white rounded-xl border border-slate-100 shadow-sm overflow-hidden">
+      <div className="hidden sm:block bg-white rounded-xl border border-slate-100 shadow-sm overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 border-b border-slate-100">
             <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide">
@@ -4247,13 +5057,13 @@ function UsageTab({
               <th className="px-3 py-3 text-right">{fr ? 'Articles' : 'Items'}</th>
               <th className="px-3 py-3 text-right">{fr ? 'Boutiques' : 'Shops'}</th>
               <th className="px-3 py-3 text-right">CA (FCFA)</th>
-              <th className="px-4 py-3 text-right">{fr ? 'Dernière activité' : 'Last activity'}</th>
+              <th className="px-4 py-3 text-right">{fr ? 'Dernière utilisation' : 'Last used'}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-50">
             {sorted.map((e) => {
-              const daysSince = Math.floor((Date.now() - new Date(e.last_activity).getTime()) / 86400000);
-              const isActive = daysSince <= 7;
+              const formatted = formatUsageDateTime(e.last_activity, fr);
+              const isActive = formatted.daysSince <= 7;
               return (
                 <tr key={e.entreprise_id} className="hover:bg-slate-50/50 transition-colors">
                   <td className="px-4 py-3">
@@ -4270,10 +5080,13 @@ function UsageTab({
                   <td className="px-3 py-3 text-right text-slate-600">{e.total_articles}</td>
                   <td className="px-3 py-3 text-right text-slate-600">{e.total_boutiques}</td>
                   <td className="px-3 py-3 text-right font-medium text-emerald-600">{Number(e.total_revenue).toLocaleString('fr-FR')}</td>
-                  <td className="px-4 py-3 text-right">
-                    <span className={`text-xs ${isActive ? 'text-emerald-600 font-medium' : daysSince <= 30 ? 'text-slate-500' : 'text-slate-400'}`}>
-                      {daysSince === 0 ? (fr ? "Aujourd'hui" : 'Today') : daysSince === 1 ? (fr ? 'Hier' : 'Yesterday') : daysSince < 30 ? (fr ? `Il y a ${daysSince} j` : `${daysSince}d ago`) : daysSince < 365 ? (fr ? `Il y a ${Math.floor(daysSince / 30)} mois` : `${Math.floor(daysSince / 30)}mo ago`) : new Date(e.last_activity).toLocaleDateString(fr ? 'fr-FR' : 'en-US')}
-                    </span>
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <p className={`text-xs font-mono ${isActive ? 'text-emerald-700 font-semibold' : formatted.daysSince <= 30 ? 'text-slate-700 font-medium' : 'text-slate-500'}`}>
+                      {formatted.dateTimeLabel}
+                    </p>
+                    <p className={`text-[11px] mt-0.5 ${isActive ? 'text-emerald-600' : 'text-slate-400'}`}>
+                      {formatted.relativeLabel}
+                    </p>
                   </td>
                 </tr>
               );
@@ -4285,7 +5098,8 @@ function UsageTab({
       {/* Usage cards — mobile */}
       <div className="sm:hidden space-y-2">
         {sorted.map((e) => {
-          const daysSince = Math.floor((Date.now() - new Date(e.last_activity).getTime()) / 86400000);
+          const formatted = formatUsageDateTime(e.last_activity, fr);
+          const isActive = formatted.daysSince <= 7;
           return (
             <div key={e.entreprise_id} className="bg-white rounded-xl border border-slate-100 shadow-sm p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -4315,9 +5129,15 @@ function UsageTab({
                   <p className="text-[10px] text-slate-500">CA</p>
                 </div>
               </div>
-              <p className="text-xs text-slate-400">
-                {daysSince === 0 ? (fr ? "Actif aujourd'hui" : 'Active today') : daysSince === 1 ? (fr ? 'Actif hier' : 'Active yesterday') : daysSince < 30 ? (fr ? `Actif il y a ${daysSince} j` : `Active ${daysSince}d ago`) : daysSince < 365 ? (fr ? `Actif il y a ${Math.floor(daysSince / 30)} mois` : `Active ${Math.floor(daysSince / 30)}mo ago`) : (fr ? 'Inactif' : 'Inactive')}
-              </p>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-50 text-xs">
+                <span className={`inline-flex items-center gap-1.5 font-mono ${isActive ? 'text-emerald-700 font-semibold' : 'text-slate-600'}`}>
+                  <Clock className="w-3.5 h-3.5 flex-shrink-0" />
+                  {formatted.dateTimeLabel}
+                </span>
+                <span className={isActive ? 'text-emerald-600 font-medium' : 'text-slate-400'}>
+                  {formatted.relativeLabel}
+                </span>
+              </div>
             </div>
           );
         })}

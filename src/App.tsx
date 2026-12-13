@@ -30,22 +30,30 @@ import ClientPortal from '@/components/ClientPortal';
 import CommercialPortal from '@/components/CommercialPortal';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import DepotStartCounterModal from '@/components/DepotStartCounterModal';
+import LicencePaymentPanel from '@/components/LicencePaymentPanel';
 import PwaUpdateBanner from '@/components/PwaUpdateBanner';
 import { useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import { setCurrentBoutiqueId, db } from '@/lib/db';
+import { fetchActiveBoutiqueLicence, type ActiveLicenceInfo } from '@/lib/licences';
 import { connectRealtimeSync } from '@/lib/realtimeSync';
 import { useRealtimeSync } from '@/hooks/useRealtimeSync';
 import { useOfflineStatus } from '@/hooks/useOfflineStatus';
 import { usePushNotifications, notifyCompanyDemoLicencePush } from '@/hooks/usePushNotifications';
-import { Loader2, Clock, LogOut, ShieldAlert, ShieldCheck, BellRing, KeyRound, CheckCircle2, Building2, Copy, Check, Send, RefreshCw } from 'lucide-react';
+import { Loader2, Clock, LogOut, ShieldCheck, BellRing, KeyRound, CheckCircle2, Building2, Copy, Check, Send, RefreshCw } from 'lucide-react';
 
-type LicenceInfo = { statut: string; date_fin: string; type_licence: string };
+type LicenceInfo = ActiveLicenceInfo;
 
-function readCachedLicence(tenantId: string): LicenceInfo | null | undefined {
+function licenceCacheKey(tenantId: string, boutiqueId?: string | null): string {
+  return boutiqueId ? `offline_licence_${tenantId}_${boutiqueId}` : `offline_licence_${tenantId}`;
+}
+
+function readCachedLicence(tenantId: string, boutiqueId?: string | null): LicenceInfo | null | undefined {
   try {
-    const raw = localStorage.getItem(`offline_licence_${tenantId}`);
+    const raw =
+      localStorage.getItem(licenceCacheKey(tenantId, boutiqueId)) ??
+      localStorage.getItem(`offline_licence_${tenantId}`);
     if (!raw) return undefined;
     return JSON.parse(raw) as LicenceInfo | null;
   } catch {
@@ -53,9 +61,12 @@ function readCachedLicence(tenantId: string): LicenceInfo | null | undefined {
   }
 }
 
-function writeCachedLicence(tenantId: string, info: LicenceInfo | null): void {
+function writeCachedLicence(tenantId: string, info: LicenceInfo | null, boutiqueId?: string | null): void {
   try {
-    localStorage.setItem(`offline_licence_${tenantId}`, JSON.stringify(info));
+    localStorage.setItem(licenceCacheKey(tenantId, boutiqueId), JSON.stringify(info));
+    if (!boutiqueId) {
+      localStorage.setItem(`offline_licence_${tenantId}`, JSON.stringify(info));
+    }
   } catch {
     // Ignore
   }
@@ -93,7 +104,7 @@ function updateMetaTags(entreprise: { nom?: string; logo_url?: string | null } |
 }
 
 function WorkspaceApp() {
-  const { user, loading, membershipLoading, role, tenantId, isSuperAdmin, signOut, currentBoutique, refreshMembership, requestJoinEntreprise } = useAuth();
+  const { user, loading, membershipLoading, role, tenantId, isSuperAdmin, signOut, currentBoutique, setBoutique, refreshMembership, requestJoinEntreprise } = useAuth();
   const { isOnline } = useOfflineStatus();
   const { t, lang } = useI18n();
   const [view, setViewRaw] = useState<View>(() => getInitialViewFromShortcut());
@@ -103,7 +114,7 @@ function WorkspaceApp() {
   };
 
   const [licenceStatus, setLicenceStatus] = useState<null | LicenceInfo | undefined>(() =>
-    tenantId ? readCachedLicence(tenantId) : undefined,
+    tenantId ? readCachedLicence(tenantId, currentBoutique?.id) : undefined,
   );
   const [entrepriseStatut, setEntrepriseStatut] = useState<string | null | undefined>(undefined);
   const [dashboardVisibleRoles, setDashboardVisibleRoles] = useState<string[] | null>(null);
@@ -148,16 +159,11 @@ function WorkspaceApp() {
       .catch(() => {});
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    Promise.resolve(supabase.rpc('get_licence_status'))
-      .then(({ data, error }) => {
-        // Never lock out on RPC/network/JWT errors — only update when server returns a valid response
-        if (error) return;
-        const rows = data as LicenceInfo[] | null;
-        const resolved = rows && rows.length > 0 ? rows[0] : null;
-        writeCachedLicence(tenantId, resolved);
-        setLicenceStatus(resolved);
-      })
-      .catch(() => {});
+    void fetchActiveBoutiqueLicence(currentBoutique?.id).then((res) => {
+      if (!res.ok) return;
+      writeCachedLicence(tenantId, res.licence, currentBoutique?.id);
+      setLicenceStatus(res.licence);
+    });
   };
 
   useEffect(() => {
@@ -188,30 +194,30 @@ function WorkspaceApp() {
 
   useEffect(() => {
     if (user && tenantId && !isSuperAdmin) {
-      const cachedLic = readCachedLicence(tenantId);
+      const targetBoutiqueId = currentBoutique?.id ?? null;
+      const cachedLic = readCachedLicence(tenantId, targetBoutiqueId);
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         // Offline: trust cached licence (or allow offline work if not yet cached)
         setLicenceStatus(cachedLic !== undefined ? cachedLic : undefined);
         return;
       }
 
-      Promise.resolve(supabase.rpc('get_licence_status'))
-        .then(({ data, error }) => {
-          if (error) {
-            // Never set licenceStatus=null on error (e.g. offline, captive portal, expired JWT before refresh)
-            setLicenceStatus(cachedLic !== undefined ? cachedLic : undefined);
-            return;
-          }
-          const rows = data as LicenceInfo[] | null;
-          const resolved = rows && rows.length > 0 ? rows[0] : null;
-          writeCachedLicence(tenantId, resolved);
-          setLicenceStatus(resolved);
-        })
-        .catch(() => {
+      let cancelled = false;
+      void fetchActiveBoutiqueLicence(targetBoutiqueId).then((res) => {
+        if (cancelled) return;
+        if (!res.ok) {
+          // Never set licenceStatus=null on error (e.g. offline, captive portal, expired JWT before refresh)
           setLicenceStatus(cachedLic !== undefined ? cachedLic : undefined);
-        });
+          return;
+        }
+        writeCachedLicence(tenantId, res.licence, targetBoutiqueId);
+        setLicenceStatus(res.licence);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [user, tenantId, isSuperAdmin]);
+  }, [user, tenantId, isSuperAdmin, currentBoutique?.id]);
 
   // Warm up essential offline caches automatically in the background when online
   useEffect(() => {
@@ -276,29 +282,16 @@ function WorkspaceApp() {
     );
   }
 
-  // Licence check: block access ONLY when online and confirmed expired/revoked (never block offline work!)
+  // Licence check per boutique: block access ONLY when online and confirmed expired/revoked (never block offline work!)
+  // Offers immediate in-app Global Monnaie payment with automatic licence activation.
   if (!isSuperAdmin && isOnline && licenceStatus === null) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
-        <div className="max-w-md text-center">
-          <div className="w-16 h-16 rounded-2xl bg-amber-50 flex items-center justify-center mx-auto mb-4">
-            <ShieldAlert className="w-8 h-8 text-amber-500" />
-          </div>
-          <h2 className="text-lg font-semibold text-slate-900">{t('licence.expired')}</h2>
-          <p className="text-sm text-slate-500 mt-2">
-            {lang === 'fr'
-              ? "Votre licence d'utilisation a expiré ou a été révoquée. Contactez l'administrateur de la plateforme pour la renouveler."
-              : 'Your license has expired or was revoked. Contact the platform administrator to renew it.'}
-          </p>
-          <button
-            onClick={() => signOut()}
-            className="mt-6 mx-auto px-4 py-2.5 rounded-lg bg-red-50 border border-red-100 text-red-600 text-sm font-medium hover:bg-red-100 transition-colors flex items-center justify-center gap-2"
-          >
-            <LogOut className="w-4 h-4" />
-            {t('nav.logout')}
-          </button>
-        </div>
-      </div>
+      <LicencePaymentPanel
+        mode="blocking"
+        preselectedBoutiqueId={currentBoutique?.id ?? null}
+        onActivated={refreshEntrepriseAndLicenceSilently}
+        onSwitchBoutique={(b) => setBoutique(b)}
+      />
     );
   }
 
@@ -324,7 +317,13 @@ function WorkspaceApp() {
             {view === 'catalogue' && <Catalogue />}
             {view === 'modes_reglement' && <ModesReglement />}
             {view === 'bons_reduction' && <BonsReduction />}
-            {view === 'boutiques' && <BoutiquesPage />}
+            {view === 'boutiques' && <BoutiquesPage onOpenLicences={() => setView('licences')} />}
+            {view === 'licences' && (
+              <LicencePaymentPanel
+                mode="page"
+                onActivated={refreshEntrepriseAndLicenceSilently}
+              />
+            )}
             {view === 'releve' && <ReleveClient />}
             {view === 'entreprise' && <EntreprisePage />}
             {view === 'utilisateurs' && <TeamManagement />}

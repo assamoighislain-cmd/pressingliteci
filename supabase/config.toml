@@ -1,2 +1,9 @@
 [functions.send-push-notification]
 verify_jwt = false
+
+[functions.global-monnaie-payment]
+verify_jwt = false
+
+[functions.global-monnaie-webhook]
+verify_jwt = false
+

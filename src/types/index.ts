@@ -197,14 +197,20 @@ export interface EcritureComptableRecord {
   created_at: string;
 }
 
+export type LicenceType = 'demo' | 'mensuelle' | 'semestrielle' | 'annuelle';
+
 export interface Licence {
   id: string;
   entreprise_id: number;
+  boutique_id?: string | null;
   cle_licence: string;
   date_debut: string;
   date_fin: string;
-  statut: 'active' | 'expired' | 'revoked';
-  type_licence: 'demo' | 'annuelle';
+  statut: 'active' | 'expired' | 'revoked' | 'demo';
+  type_licence: LicenceType;
+  duree_mois?: number | null;
+  prix?: number | null;
+  paiement_id?: string | null;
   created_by?: string | null;
   created_at: string;
 }

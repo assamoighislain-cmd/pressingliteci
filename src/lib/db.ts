@@ -2474,7 +2474,16 @@ export const db = {
         .single());
     }
 
-    if (error) return { data: null, error: error.message };
+    if (error) {
+      const msg = error.message || '';
+      if (/row-level security|permission denied|42501/i.test(msg)) {
+        return {
+          data: null,
+          error: 'Seul le Super Administrateur peut créer une boutique supplémentaire pour une entreprise.',
+        };
+      }
+      return { data: null, error: msg };
+    }
     const created = data as unknown as Boutique;
     if (created?.id && normalizedStart !== null) {
       setBoutiqueDepotStartSeq(created.id, normalizedStart, targetYear);

@@ -737,7 +737,7 @@ export function getUserGuideChapters(lang: Lang): GuideChapter[] {
           steps: [
             'Ouvrez « Entreprise » dans la section Administration : renseignez le nom, le téléphone, l\'indicatif téléphonique, l\'adresse, la ville, le slogan, le message en pied de reçu et le logo.',
             'Définissez le barème de points fidélité (points attribués par tranche de 1 000 FCFA) et les champs à afficher sur les étiquettes vêtements.',
-            'Dans « Boutiques », ajoutez vos différentes agences : chacune dispose de son propre en-tête de reçu, de sa position GPS et de son compteur de départ.',
+            'Dans « Boutiques », une boutique principale est automatiquement créée à l\'ouverture de votre compte (version démo) : personnalisez son en-tête de reçu, sa position GPS et son compteur de départ. L\'ajout d\'une boutique supplémentaire est réservé au Super Administrateur.',
           ],
         },
         {

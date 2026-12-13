@@ -11,6 +11,7 @@ import { enableAutoSync } from '@/lib/offlineQueue';
 import { getLastCacheRefreshAt } from '@/lib/readCache';
 import { useRealtimeSync } from '@/hooks/useRealtimeSync';
 import { useAuth, type UserRole } from '@/lib/auth';
+import { fetchActiveBoutiqueLicence, formatLicenceTypeLabel } from '@/lib/licences';
 
 function playPickupSound() {
   try {
@@ -60,7 +61,7 @@ function playOrderSound() {
   }
 }
 
-export type View = 'dashboard' | 'depot' | 'retrait' | 'planning' | 'historique' | 'journal_depots' | 'journal' | 'comptabilite' | 'depenses' | 'commerciaux' | 'clients' | 'catalogue' | 'releve' | 'entreprise' | 'utilisateurs' | 'superadmin' | 'presentation' | 'modes_reglement' | 'boutiques' | 'commande' | 'collecte' | 'livraison' | 'bons_reduction' | 'consommables' | 'inventaire';
+export type View = 'dashboard' | 'depot' | 'retrait' | 'planning' | 'historique' | 'journal_depots' | 'journal' | 'comptabilite' | 'depenses' | 'commerciaux' | 'clients' | 'catalogue' | 'releve' | 'entreprise' | 'utilisateurs' | 'superadmin' | 'presentation' | 'modes_reglement' | 'boutiques' | 'licences' | 'commande' | 'collecte' | 'livraison' | 'bons_reduction' | 'consommables' | 'inventaire';
 
 const COMPTABLE_ALLOWED_VIEWS: ReadonlySet<View> = new Set([
   'dashboard',
@@ -119,6 +120,7 @@ export function isViewAllowedForRole(
   }
 
   if (view === 'boutiques' && role !== 'admin') return false;
+  if (view === 'licences' && role !== 'admin' && role !== 'gerant') return false;
   if (view === 'utilisateurs' && role !== 'admin') return false;
   if (view === 'bons_reduction' && role !== 'admin') return false;
   if (view === 'commerciaux' && role !== 'admin' && role !== 'gerant') return false;
@@ -177,6 +179,7 @@ const NAV_ITEMS: NavItemConfig[] = [
   { id: 'inventaire', labelKey: 'nav.inventaire', icon: PackageSearch, group: 'clients', tintBg: 'bg-teal-100/80', tintText: 'text-teal-600' },
   { id: 'consommables', labelKey: 'nav.consommables', icon: PackageOpen, group: 'clients', tintBg: 'bg-amber-100/80', tintText: 'text-amber-600' },
   { id: 'boutiques', labelKey: 'nav.boutiques', icon: Store, group: 'admin', tintBg: 'bg-blue-100/80', tintText: 'text-blue-600' },
+  { id: 'licences', labelKey: 'nav.licences', icon: KeyRound, group: 'admin', tintBg: 'bg-emerald-100/80', tintText: 'text-emerald-700' },
   { id: 'entreprise', labelKey: 'nav.entreprise', icon: Building2, group: 'admin', tintBg: 'bg-sky-100/80', tintText: 'text-sky-700' },
   { id: 'utilisateurs', labelKey: 'nav.team', icon: UserCog, group: 'admin', tintBg: 'bg-teal-100/80', tintText: 'text-teal-700' },
   { id: 'superadmin', labelKey: 'nav.superadmin', icon: ShieldCheck, group: 'admin', tintBg: 'bg-amber-100/80', tintText: 'text-amber-700' },
@@ -277,10 +280,9 @@ export default function Layout({ currentView, onNavigate, children }: LayoutProp
   useRealtimeSync(['entreprise', 'licences'], () => {
     void refreshBrandingSilently();
     if (tenantId && !isSuperAdmin && isOnline) {
-      supabase.rpc('get_licence_status').then(({ data, error }) => {
-        if (error) return;
-        const rows = data as { type_licence: string; date_fin: string; statut: string }[] | null;
-        setLicenceInfo(rows && rows.length > 0 ? rows[0] : null);
+      void fetchActiveBoutiqueLicence(currentBoutique?.id).then((res) => {
+        if (!res.ok) return;
+        setLicenceInfo(res.licence);
       });
     }
   });
@@ -288,20 +290,25 @@ export default function Layout({ currentView, onNavigate, children }: LayoutProp
   useEffect(() => {
     if (tenantId && !isSuperAdmin) {
       try {
-        const cachedRaw = localStorage.getItem(`offline_licence_${tenantId}`);
+        const cachedRaw =
+          (currentBoutique?.id
+            ? localStorage.getItem(`offline_licence_${tenantId}_${currentBoutique.id}`)
+            : null) ?? localStorage.getItem(`offline_licence_${tenantId}`);
         if (cachedRaw) setLicenceInfo(JSON.parse(cachedRaw));
       } catch {
         // Ignore
       }
       if (!isOnline) return;
-      supabase.rpc('get_licence_status').then(({ data, error }) => {
-        if (error) return;
-        const rows = data as { type_licence: string; date_fin: string; statut: string }[] | null;
-        const resolved = rows && rows.length > 0 ? rows[0] : null;
-        setLicenceInfo(resolved);
+      let cancelled = false;
+      void fetchActiveBoutiqueLicence(currentBoutique?.id).then((res) => {
+        if (cancelled || !res.ok) return;
+        setLicenceInfo(res.licence);
       });
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [tenantId, isSuperAdmin, isOnline]);
+  }, [tenantId, isSuperAdmin, isOnline, currentBoutique?.id]);
 
   // First-time Push notification for newly created companies with automatic 30-day Demo licence
   useEffect(() => {
@@ -544,29 +551,43 @@ export default function Layout({ currentView, onNavigate, children }: LayoutProp
         })}
       </nav>
 
-      {/* Licence indicator — admin only */}
-      {licenceInfo && !isSuperAdmin && role === 'admin' && (() => {
+      {/* Licence indicator — admin & gérant (click to renew via Global Monnaie) */}
+      {licenceInfo && !isSuperAdmin && (role === 'admin' || role === 'gerant') && (() => {
         const daysLeft = Math.max(
           0,
           Math.ceil((new Date(licenceInfo.date_fin).getTime() - Date.now()) / (1000 * 60 * 60 * 24)),
         );
         const isDemo = licenceInfo.type_licence === 'demo' || licenceInfo.statut === 'demo';
+        const isExpiringSoon = daysLeft <= 7;
         return (
           <div className="px-3 pt-2.5">
-            <div className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium ${isDemo ? 'bg-gradient-to-r from-sky-50 to-cyan-50 text-sky-800 border border-sky-200/70' : 'bg-gradient-to-r from-emerald-50 to-teal-50 text-emerald-800 border border-emerald-200/70'}`}>
-              <KeyRound className={`w-4 h-4 flex-shrink-0 ${isDemo ? 'text-sky-600' : 'text-emerald-600'}`} />
-              <div className="min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate('licences');
+                setMobileOpen(false);
+              }}
+              className={`w-full text-left flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all hover:shadow-sm ${
+                isExpiringSoon
+                  ? 'bg-gradient-to-r from-amber-50 to-orange-50 text-amber-900 border border-amber-200/80'
+                  : isDemo
+                    ? 'bg-gradient-to-r from-sky-50 to-cyan-50 text-sky-800 border border-sky-200/70'
+                    : 'bg-gradient-to-r from-emerald-50 to-teal-50 text-emerald-800 border border-emerald-200/70'
+              }`}
+            >
+              <KeyRound className={`w-4 h-4 flex-shrink-0 ${isExpiringSoon ? 'text-amber-600' : isDemo ? 'text-sky-600' : 'text-emerald-600'}`} />
+              <div className="min-w-0 flex-1">
                 <div className="truncate font-bold">
-                  {isDemo
-                    ? (lang === 'fr' ? `Licence Démo · ${daysLeft}j restants` : `Demo License · ${daysLeft}d left`)
-                    : (lang === 'fr' ? 'Licence annuelle' : 'Annual license')}
+                  {lang === 'fr'
+                    ? `Licence ${formatLicenceTypeLabel(licenceInfo.type_licence, 'fr')} · ${daysLeft}j`
+                    : `${formatLicenceTypeLabel(licenceInfo.type_licence, 'en')} License · ${daysLeft}d`}
                 </div>
                 <div className="text-[11px] text-slate-500 truncate">
-                  {lang === 'fr' ? 'Expire le ' : 'Expires '}
+                  {currentBoutique ? `${currentBoutique.nom} · ` : ''}
                   {new Date(licenceInfo.date_fin).toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US')}
                 </div>
               </div>
-            </div>
+            </button>
           </div>
         );
       })()}

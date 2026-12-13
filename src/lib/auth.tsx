@@ -365,6 +365,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         memberBoutiqueId,
         boutiques: loadedBoutiques,
       });
+
+      // Best-effort throttled software usage heartbeat (once per 5 minutes per company)
+      if (tId && !superFlag && navigator.onLine) {
+        try {
+          const hbKey = `pressinglite:last_activity_ping:${tId}`;
+          const lastPing = Number(localStorage.getItem(hbKey) || '0');
+          if (!Number.isFinite(lastPing) || Date.now() - lastPing > 5 * 60 * 1000) {
+            localStorage.setItem(hbKey, String(Date.now()));
+            void Promise.resolve(supabase.rpc('touch_entreprise_activity')).catch(() => {
+              // Ignore if migration is not yet deployed
+            });
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
     } catch {
       if (!restoreCachedMembership(uid)) {
         setRole(null);
