@@ -491,7 +491,7 @@ export default function BoutiquesPage({ onOpenLicences }: BoutiquesPageProps = {
                           <KeyRound className="w-3.5 h-3.5 flex-shrink-0" />
                           <span className="truncate font-medium">
                             {st.is_active
-                              ? `${formatLicenceTypeLabel(st.type_licence, lang)} · ${st.date_fin ? new Date(st.date_fin).toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US') : ''}`
+                              ? `${st.licence_scope === 'entreprise' ? (lang === 'fr' ? 'Licence Entreprise' : 'Company License') : formatLicenceTypeLabel(st.type_licence, lang)} · ${st.date_fin ? new Date(st.date_fin).toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US') : ''}`
                               : lang === 'fr'
                                 ? 'Licence expirée'
                                 : 'License expired'}

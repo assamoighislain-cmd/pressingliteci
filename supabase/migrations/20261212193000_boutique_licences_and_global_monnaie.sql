@@ -1,11 +1,10 @@
--- Migration: Per-boutique exploitation licences (10 000 FCFA / mois / boutique)
--- & Global Monnaie payment tracking + automatic licence activation.
+-- Migration: Per-boutique exploitation licences & Global Monnaie payment tracking + automatic licence activation.
 --
--- Plans:
+-- Plans (per boutique):
 --   - demo         : 30 jours (0 FCFA) — créé automatiquement pour la boutique principale
 --   - mensuelle    : 1 mois   (10 000 FCFA / boutique)
---   - semestrielle : 6 mois   (60 000 FCFA / boutique)
---   - annuelle     : 12 mois  (120 000 FCFA / boutique)
+--   - semestrielle : 6 mois   (50 000 FCFA / boutique)
+--   - annuelle     : 12 mois  (100 000 FCFA / boutique)
 --
 -- Security:
 --   - `licence_paiements` is readable by company members (own tenant) & Super Admin.
@@ -43,21 +42,12 @@ DROP INDEX IF EXISTS public.licences_entreprise_id_uniq;
 ALTER TABLE public.licences DROP CONSTRAINT IF EXISTS licences_entreprise_id_key;
 ALTER TABLE public.licences DROP CONSTRAINT IF EXISTS licences_entreprise_id_uniq;
 
--- Backfill boutique_id on existing company licences using each company's default (or earliest) boutique
-UPDATE public.licences l
-SET boutique_id = b.id
-FROM public.entreprise e
-JOIN LATERAL (
-  SELECT id
-  FROM public.boutiques
-  WHERE tenant_id = e.user_id
-  ORDER BY is_default DESC, created_at ASC
-  LIMIT 1
-) b ON true
-WHERE l.entreprise_id = e.id
-  AND l.boutique_id IS NULL;
+-- Existing company-wide licences remain boutique_id IS NULL (they take precedence over boutique licences)
+-- Enforce at most one company-wide licence per entreprise, and at most one licence per (entreprise_id, boutique_id)
+CREATE UNIQUE INDEX IF NOT EXISTS licences_entreprise_global_uniq
+  ON public.licences (entreprise_id)
+  WHERE boutique_id IS NULL;
 
--- Enforce at most one active/current licence record per (entreprise_id, boutique_id)
 CREATE UNIQUE INDEX IF NOT EXISTS licences_entreprise_boutique_uniq
   ON public.licences (entreprise_id, boutique_id)
   WHERE boutique_id IS NOT NULL;
@@ -168,7 +158,8 @@ RETURNS TABLE (
   statut text,
   date_fin date,
   type_licence text,
-  boutique_id uuid
+  boutique_id uuid,
+  licence_scope text
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -183,7 +174,6 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Resolve caller's tenant_id via entreprise_members or entreprise.user_id
   SELECT em.tenant_id INTO v_tenant_id
   FROM public.entreprise_members em
   WHERE em.user_id = auth.uid()
@@ -210,30 +200,12 @@ BEGIN
     RETURN;
   END IF;
 
-  -- If a specific boutique_id was requested, verify it belongs to caller's tenant
-  IF v_target_boutique_id IS NOT NULL THEN
-    IF NOT EXISTS (
-      SELECT 1 FROM public.boutiques b
-      WHERE b.id = v_target_boutique_id
-        AND b.tenant_id = v_tenant_id
-    ) THEN
-      RETURN;
-    END IF;
-  ELSE
-    -- Default to the company's default boutique
-    SELECT b.id INTO v_target_boutique_id
-    FROM public.boutiques b
-    WHERE b.tenant_id = v_tenant_id
-    ORDER BY b.is_default DESC, b.created_at ASC
-    LIMIT 1;
-  END IF;
-
-  -- 1. First look for an active licence specifically linked to this boutique
+  -- PRIORITY 1: Active company-wide licence (boutique_id IS NULL) takes precedence over per-boutique licences
   RETURN QUERY
-  SELECT l.statut::text, l.date_fin, l.type_licence::text, l.boutique_id
+  SELECT l.statut::text, l.date_fin, l.type_licence::text, l.boutique_id, 'entreprise'::text AS licence_scope
   FROM public.licences l
   WHERE l.entreprise_id = v_entreprise_id
-    AND l.boutique_id = v_target_boutique_id
+    AND l.boutique_id IS NULL
     AND l.statut IN ('active', 'demo')
     AND l.date_fin >= CURRENT_DATE
   ORDER BY l.date_fin DESC, l.created_at DESC
@@ -243,12 +215,28 @@ BEGIN
     RETURN;
   END IF;
 
-  -- 2. Legacy fallback: if a company-level licence with boutique_id IS NULL exists, allow default boutique
+  -- PRIORITY 2: Boutique-specific licence
+  IF v_target_boutique_id IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM public.boutiques b
+      WHERE b.id = v_target_boutique_id
+        AND b.tenant_id = v_tenant_id
+    ) THEN
+      RETURN;
+    END IF;
+  ELSE
+    SELECT b.id INTO v_target_boutique_id
+    FROM public.boutiques b
+    WHERE b.tenant_id = v_tenant_id
+    ORDER BY b.is_default DESC, b.created_at ASC
+    LIMIT 1;
+  END IF;
+
   RETURN QUERY
-  SELECT l.statut::text, l.date_fin, l.type_licence::text, l.boutique_id
+  SELECT l.statut::text, l.date_fin, l.type_licence::text, l.boutique_id, 'boutique'::text AS licence_scope
   FROM public.licences l
   WHERE l.entreprise_id = v_entreprise_id
-    AND l.boutique_id IS NULL
+    AND l.boutique_id = v_target_boutique_id
     AND l.statut IN ('active', 'demo')
     AND l.date_fin >= CURRENT_DATE
   ORDER BY l.date_fin DESC, l.created_at DESC
@@ -259,6 +247,8 @@ $$;
 GRANT EXECUTE ON FUNCTION public.get_licence_status(uuid) TO authenticated;
 
 -- ─── 4. RPC: get_boutiques_licence_statuses() for the current tenant ───
+DROP FUNCTION IF EXISTS public.get_boutiques_licence_statuses();
+
 CREATE OR REPLACE FUNCTION public.get_boutiques_licence_statuses()
 RETURNS TABLE (
   boutique_id uuid,
@@ -273,7 +263,8 @@ RETURNS TABLE (
   date_fin date,
   prix numeric,
   is_active boolean,
-  days_left integer
+  days_left integer,
+  licence_scope text
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -282,6 +273,7 @@ AS $$
 DECLARE
   v_tenant_id uuid;
   v_entreprise_id integer;
+  v_company_lic public.licences;
 BEGIN
   IF auth.uid() IS NULL THEN
     RETURN;
@@ -310,6 +302,39 @@ BEGIN
   LIMIT 1;
 
   IF v_entreprise_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  -- Active company-wide licence takes precedence and covers all boutiques
+  SELECT l.* INTO v_company_lic
+  FROM public.licences l
+  WHERE l.entreprise_id = v_entreprise_id
+    AND l.boutique_id IS NULL
+    AND l.statut IN ('active', 'demo')
+    AND l.date_fin >= CURRENT_DATE
+  ORDER BY l.date_fin DESC, l.created_at DESC
+  LIMIT 1;
+
+  IF v_company_lic.id IS NOT NULL THEN
+    RETURN QUERY
+    SELECT
+      b.id AS boutique_id,
+      b.nom AS boutique_nom,
+      b.ville AS ville,
+      b.is_default AS is_default,
+      v_company_lic.id AS licence_id,
+      v_company_lic.cle_licence AS cle_licence,
+      v_company_lic.type_licence::text AS type_licence,
+      v_company_lic.statut::text AS statut,
+      v_company_lic.date_debut AS date_debut,
+      v_company_lic.date_fin AS date_fin,
+      v_company_lic.prix AS prix,
+      true AS is_active,
+      (v_company_lic.date_fin - CURRENT_DATE)::integer AS days_left,
+      'entreprise'::text AS licence_scope
+    FROM public.boutiques b
+    WHERE b.tenant_id = v_tenant_id
+    ORDER BY b.is_default DESC, b.created_at ASC;
     RETURN;
   END IF;
 
@@ -338,20 +363,18 @@ BEGIN
     CASE
       WHEN l.date_fin IS NULL THEN 0
       ELSE (l.date_fin - CURRENT_DATE)::integer
-    END AS days_left
+    END AS days_left,
+    CASE
+      WHEN l.id IS NOT NULL THEN 'boutique'::text
+      ELSE 'none'::text
+    END AS licence_scope
   FROM public.boutiques b
   LEFT JOIN LATERAL (
     SELECT lic.*
     FROM public.licences lic
     WHERE lic.entreprise_id = v_entreprise_id
-      AND (
-        lic.boutique_id = b.id
-        OR (lic.boutique_id IS NULL AND b.is_default = true)
-      )
-    ORDER BY
-      CASE WHEN lic.boutique_id = b.id THEN 0 ELSE 1 END,
-      lic.date_fin DESC,
-      lic.created_at DESC
+      AND lic.boutique_id = b.id
+    ORDER BY lic.date_fin DESC, lic.created_at DESC
     LIMIT 1
   ) l ON true
   WHERE b.tenant_id = v_tenant_id
@@ -404,7 +427,12 @@ BEGIN
     );
   END IF;
 
-  v_unit_price := v_payment.tarif_mensuel * v_payment.duree_mois;
+  v_unit_price := CASE v_payment.formule
+    WHEN 'mensuelle' THEN 10000
+    WHEN 'semestrielle' THEN 50000
+    WHEN 'annuelle' THEN 100000
+    ELSE ROUND(v_payment.montant_total / GREATEST(COALESCE(array_length(v_payment.boutique_ids, 1), 1), 1))
+  END;
 
   FOREACH v_boutique_id IN ARRAY v_payment.boutique_ids
   LOOP

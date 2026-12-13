@@ -5,6 +5,12 @@ export const BOUTIQUE_MONTHLY_PRICE_XOF = 10_000;
 
 export type BillingPlanId = 'mensuelle' | 'semestrielle' | 'annuelle';
 
+export const LICENCE_PLAN_PRICES_XOF: Record<BillingPlanId, number> = {
+  mensuelle: 10_000,
+  semestrielle: 50_000,
+  annuelle: 100_000,
+};
+
 export interface LicencePlanOption {
   id: BillingPlanId;
   months: number;
@@ -21,7 +27,7 @@ export const LICENCE_PLANS: LicencePlanOption[] = [
   {
     id: 'mensuelle',
     months: 1,
-    pricePerBoutique: BOUTIQUE_MONTHLY_PRICE_XOF * 1,
+    pricePerBoutique: LICENCE_PLAN_PRICES_XOF.mensuelle,
     labelFr: 'Mensuel',
     labelEn: 'Monthly',
     durationFr: '1 mois',
@@ -30,24 +36,24 @@ export const LICENCE_PLANS: LicencePlanOption[] = [
   {
     id: 'semestrielle',
     months: 6,
-    pricePerBoutique: BOUTIQUE_MONTHLY_PRICE_XOF * 6,
+    pricePerBoutique: LICENCE_PLAN_PRICES_XOF.semestrielle,
     labelFr: 'Semestriel',
     labelEn: '6 Months',
     durationFr: '6 mois',
     durationEn: '6 months',
-    badgeFr: 'Populaire',
-    badgeEn: 'Popular',
+    badgeFr: '-10 000 FCFA',
+    badgeEn: 'Save 10,000 FCFA',
   },
   {
     id: 'annuelle',
     months: 12,
-    pricePerBoutique: BOUTIQUE_MONTHLY_PRICE_XOF * 12,
+    pricePerBoutique: LICENCE_PLAN_PRICES_XOF.annuelle,
     labelFr: 'Annuel',
     labelEn: 'Annual',
     durationFr: '12 mois',
     durationEn: '12 months',
-    badgeFr: 'Tranquillité 1 an',
-    badgeEn: 'Full year',
+    badgeFr: '-20 000 FCFA',
+    badgeEn: 'Save 20,000 FCFA',
   },
 ];
 
@@ -96,6 +102,8 @@ export const GLOBAL_MONNAIE_OPERATORS: Array<{
   },
 ];
 
+export type LicenceScope = 'entreprise' | 'boutique' | 'none';
+
 export interface BoutiqueLicenceStatus {
   boutique_id: string;
   boutique_nom: string;
@@ -110,6 +118,7 @@ export interface BoutiqueLicenceStatus {
   prix: number | null;
   is_active: boolean;
   days_left: number;
+  licence_scope?: LicenceScope;
 }
 
 export interface LicencePaiementRecord {
@@ -200,9 +209,13 @@ export function getPlanMonths(plan: BillingPlanId): number {
   return 1;
 }
 
+export function getPlanPricePerBoutique(plan: BillingPlanId): number {
+  return LICENCE_PLAN_PRICES_XOF[plan] ?? BOUTIQUE_MONTHLY_PRICE_XOF;
+}
+
 export function computeLicenceTotalXof(plan: BillingPlanId, boutiqueCount: number): number {
   const safeCount = Math.max(0, Math.floor(boutiqueCount));
-  return BOUTIQUE_MONTHLY_PRICE_XOF * getPlanMonths(plan) * safeCount;
+  return getPlanPricePerBoutique(plan) * safeCount;
 }
 
 export function isSafeExternalPaymentUrl(raw: string | null | undefined): boolean {
@@ -223,6 +236,7 @@ export interface ActiveLicenceInfo {
   date_fin: string;
   type_licence: string;
   boutique_id?: string | null;
+  licence_scope?: LicenceScope;
 }
 
 /**
@@ -302,6 +316,7 @@ export async function fetchBoutiquesLicenceStatuses(
     prix: null,
     is_active: isActive,
     days_left: daysLeft,
+    licence_scope: isActive ? 'entreprise' : 'none',
   }));
 }
 

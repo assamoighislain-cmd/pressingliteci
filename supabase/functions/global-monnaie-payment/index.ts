@@ -1,16 +1,16 @@
 // Supabase Edge Function: global-monnaie-payment
 // Handles in-app Global Monnaie payment initiation & verification for per-boutique exploitation licences.
-// Pricing is strictly computed server-side: 10 000 FCFA / month / boutique.
-// Plans: mensuelle (1 month = 10 000), semestrielle (6 months = 60 000), annuelle (12 months = 120 000).
+// Pricing is strictly computed server-side per boutique:
+// Plans: mensuelle (1 month = 10 000 FCFA), semestrielle (6 months = 50 000 FCFA), annuelle (12 months = 100 000 FCFA).
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const MONTHLY_RATE_XOF = 10_000;
 
-const PLAN_MONTHS: Record<string, number> = {
-  mensuelle: 1,
-  semestrielle: 6,
-  annuelle: 12,
+const PLAN_CONFIG: Record<string, { months: number; unitPriceXof: number }> = {
+  mensuelle: { months: 1, unitPriceXof: 10_000 },
+  semestrielle: { months: 6, unitPriceXof: 50_000 },
+  annuelle: { months: 12, unitPriceXof: 100_000 },
 };
 
 const ALLOWED_OPERATORS = new Set([
@@ -227,13 +227,14 @@ Deno.serve(async (req: Request) => {
     }
 
     const formule = typeof body.formule === 'string' ? body.formule.trim().toLowerCase() : '';
-    const dureeMois = PLAN_MONTHS[formule];
-    if (!dureeMois) {
+    const planConfig = PLAN_CONFIG[formule];
+    if (!planConfig) {
       return jsonResponse(
         { error: 'Formule invalide. Choisissez mensuelle, semestrielle ou annuelle.' },
         400,
       );
     }
+    const dureeMois = planConfig.months;
 
     const rawBoutiqueIds = Array.isArray(body.boutique_ids) ? body.boutique_ids : [];
     const requestedIds = Array.from(
@@ -274,7 +275,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const returnUrl = sanitizeSafeUrl(body.return_url) || '';
-    const montantTotal = MONTHLY_RATE_XOF * dureeMois * validBoutiques.length;
+    const montantTotal = planConfig.unitPriceXof * validBoutiques.length;
     const transactionRef = buildTransactionRef();
 
     // Insert pending payment record first

@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy_functions:
-        description: 'Déployer aussi les Edge Functions (send-push-notification)'
+        description: 'Déployer aussi les Edge Functions (push + Global Monnaie)'
         required: false
         default: true
         type: boolean
@@ -71,6 +71,8 @@ jobs:
       - name: Déployer les Edge Functions
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_functions != false }}
         run: |
-          if [ -d "supabase/functions/send-push-notification" ]; then
-            supabase functions deploy send-push-notification --no-verify-jwt --project-ref "$SUPABASE_PROJECT_ID"
-          fi
+          for fn in send-push-notification global-monnaie-payment global-monnaie-webhook; do
+            if [ -d "supabase/functions/$fn" ]; then
+              supabase functions deploy "$fn" --no-verify-jwt --project-ref "$SUPABASE_PROJECT_ID"
+            fi
+          done

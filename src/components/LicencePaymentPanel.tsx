@@ -4,7 +4,6 @@ import { useI18n } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import { notifyRealtimeMutation } from '@/lib/realtimeSync';
 import {
-  BOUTIQUE_MONTHLY_PRICE_XOF,
   GLOBAL_MONNAIE_OPERATORS,
   LICENCE_PLANS,
   computeLicenceTotalXof,
@@ -218,6 +217,8 @@ export default function LicencePaymentPanel({
 
   const totalAmount = computeLicenceTotalXof(selectedPlan, selectedBoutiqueIds.length);
   const currentPlanObj = LICENCE_PLANS.find((p) => p.id === selectedPlan) ?? LICENCE_PLANS[0];
+  const activeCompanyLicence =
+    statuses.find((s) => s.licence_scope === 'entreprise' && s.is_active) ?? null;
 
   const activeOtherBoutiques = boutiques.filter((b) => {
     if (b.id === currentBoutique?.id) return false;
@@ -323,8 +324,8 @@ export default function LicencePaymentPanel({
                 </h1>
                 <p className="text-sm text-slate-300 mt-1 max-w-2xl">
                   {lang === 'fr'
-                    ? `Forfait de ${BOUTIQUE_MONTHLY_PRICE_XOF.toLocaleString('fr-FR')} FCFA / mois par boutique. Payez directement par Global Monnaie (mensuel, semestriel ou annuel) pour activer automatiquement votre licence et reprendre immédiatement votre activité.`
-                    : `${BOUTIQUE_MONTHLY_PRICE_XOF.toLocaleString('fr-FR')} FCFA / month per boutique. Pay directly via Global Monnaie (monthly, 6-month, or annual) to activate your license automatically.`}
+                    ? 'Forfait par boutique : 10 000 FCFA / mois, 50 000 FCFA / semestre ou 100 000 FCFA / an. Payez directement par Global Monnaie pour activer automatiquement votre licence et reprendre immédiatement votre activité.'
+                    : 'Rate per boutique: 10,000 FCFA / month, 50,000 FCFA / 6 months, or 100,000 FCFA / year. Pay directly via Global Monnaie to activate your license automatically.'}
                 </p>
               </div>
             </div>
@@ -370,8 +371,8 @@ export default function LicencePaymentPanel({
             </h1>
             <p className="text-sm text-slate-500 mt-1">
               {lang === 'fr'
-                ? `${BOUTIQUE_MONTHLY_PRICE_XOF.toLocaleString('fr-FR')} FCFA / mois par boutique — règlement Global Monnaie avec activation automatique.`
-                : `${BOUTIQUE_MONTHLY_PRICE_XOF.toLocaleString('fr-FR')} FCFA / month per boutique — pay via Global Monnaie with automatic activation.`}
+                ? '10 000 FCFA / mois · 50 000 FCFA / semestre · 100 000 FCFA / an par boutique — règlement Global Monnaie avec activation automatique.'
+                : '10,000 FCFA / month · 50,000 FCFA / 6 months · 100,000 FCFA / year per boutique — pay via Global Monnaie with automatic activation.'}
             </p>
           </div>
           <button
@@ -382,6 +383,27 @@ export default function LicencePaymentPanel({
             <RefreshCw className="w-3.5 h-3.5" />
             {lang === 'fr' ? 'Actualiser' : 'Refresh'}
           </button>
+        </div>
+      )}
+
+      {/* Active Company-Wide Licence Priority Banner */}
+      {activeCompanyLicence && (
+        <div className="rounded-2xl bg-indigo-50 border border-indigo-200 p-4 sm:p-5 flex items-start gap-3.5">
+          <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center flex-shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm sm:text-base font-bold text-indigo-950">
+              {lang === 'fr'
+                ? 'Licence d’exploitation Entreprise active (prioritaire)'
+                : 'Active Company-Wide Operating License (Priority)'}
+            </h2>
+            <p className="text-xs sm:text-sm text-indigo-800 mt-1">
+              {lang === 'fr'
+                ? `Votre entreprise bénéficie d’une licence ${formatLicenceTypeLabel(activeCompanyLicence.type_licence, 'fr').toLowerCase()} valide jusqu’au ${formatDateFr(activeCompanyLicence.date_fin)} (${activeCompanyLicence.days_left}j restants). Elle prime sur les licences individuelles et couvre automatiquement toutes vos boutiques.`
+                : `Your company has an active ${formatLicenceTypeLabel(activeCompanyLicence.type_licence, 'en').toLowerCase()} license valid until ${formatDateFr(activeCompanyLicence.date_fin)} (${activeCompanyLicence.days_left}d left). It takes precedence over individual boutique licenses and covers all your boutiques.`}
+            </p>
+          </div>
         </div>
       )}
 
@@ -469,6 +491,11 @@ export default function LicencePaymentPanel({
                             {st.is_default && (
                               <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-medium text-slate-600">
                                 {lang === 'fr' ? 'Principale' : 'Primary'}
+                              </span>
+                            )}
+                            {st.licence_scope === 'entreprise' && st.is_active && (
+                              <span className="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-[10px] font-semibold text-indigo-700">
+                                {lang === 'fr' ? 'Licence entreprise (prioritaire)' : 'Company license (priority)'}
                               </span>
                             )}
                             {st.type_licence && (
@@ -641,9 +668,10 @@ export default function LicencePaymentPanel({
               {/* Summary calculation */}
               <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-600">
-                  <span>{lang === 'fr' ? 'Tarif unitaire' : 'Unit rate'}</span>
+                  <span>{lang === 'fr' ? 'Forfait / boutique' : 'Rate / boutique'}</span>
                   <span className="font-medium">
-                    {BOUTIQUE_MONTHLY_PRICE_XOF.toLocaleString('fr-FR')} FCFA / mois / boutique
+                    {currentPlanObj.pricePerBoutique.toLocaleString('fr-FR')} FCFA /{' '}
+                    {lang === 'fr' ? currentPlanObj.durationFr : currentPlanObj.durationEn}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-xs text-slate-600">

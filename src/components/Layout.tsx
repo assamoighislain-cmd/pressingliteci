@@ -190,7 +190,7 @@ export default function Layout({ currentView, onNavigate, children }: LayoutProp
   const [entreprise, setEntreprise] = useState<Entreprise | null>(null);
   const [memberName, setMemberName] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [licenceInfo, setLicenceInfo] = useState<{ type_licence: string; date_fin: string; statut: string } | null>(null);
+  const [licenceInfo, setLicenceInfo] = useState<{ type_licence: string; date_fin: string; statut: string; boutique_id?: string | null; licence_scope?: string } | null>(null);
   const { canInstall, promptInstall, platform, hasInstallPrompt, installed } = usePwaInstall();
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
@@ -583,7 +583,11 @@ export default function Layout({ currentView, onNavigate, children }: LayoutProp
                     : `${formatLicenceTypeLabel(licenceInfo.type_licence, 'en')} License · ${daysLeft}d`}
                 </div>
                 <div className="text-[11px] text-slate-500 truncate">
-                  {currentBoutique ? `${currentBoutique.nom} · ` : ''}
+                  {licenceInfo.licence_scope === 'entreprise' || licenceInfo.boutique_id === null
+                    ? (lang === 'fr' ? 'Entreprise (toutes boutiques) · ' : 'Company (all boutiques) · ')
+                    : currentBoutique
+                      ? `${currentBoutique.nom} · `
+                      : ''}
                   {new Date(licenceInfo.date_fin).toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US')}
                 </div>
               </div>

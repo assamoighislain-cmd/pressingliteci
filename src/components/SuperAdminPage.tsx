@@ -204,6 +204,7 @@ export default function SuperAdminPage() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editLicence, setEditLicence] = useState<Licence | null>(null);
   const [editLicenceType, setEditLicenceType] = useState<LicenceType>('mensuelle');
+  const [editLicenceBoutiqueId, setEditLicenceBoutiqueId] = useState<string>('');
   const [editLicenceStart, setEditLicenceStart] = useState('');
   const [editLicenceEnd, setEditLicenceEnd] = useState('');
   const [editLicencePrix, setEditLicencePrix] = useState('');
@@ -246,12 +247,13 @@ export default function SuperAdminPage() {
     e.licences.map((lic) => {
       const matchedBoutique = lic.boutique_id
         ? e.boutiques.find((b) => b.id === lic.boutique_id)
-        : e.boutiques.find((b) => b.is_default) ?? e.boutiques[0];
+        : null;
       return {
         ...lic,
         entrepriseNom: e.nom,
         entrepriseEmail: e.email,
         boutiqueNom: matchedBoutique?.nom ?? null,
+        isCompanyWide: !lic.boutique_id,
       };
     })
   );
@@ -579,9 +581,9 @@ export default function SuperAdminPage() {
 
   function defaultPriceForType(type: LicenceType): string {
     if (type === 'demo') return '0';
-    if (type === 'mensuelle') return String(BOUTIQUE_MONTHLY_PRICE_XOF * 1);
-    if (type === 'semestrielle') return String(BOUTIQUE_MONTHLY_PRICE_XOF * 6);
-    return String(BOUTIQUE_MONTHLY_PRICE_XOF * 12);
+    if (type === 'mensuelle') return '10000';
+    if (type === 'semestrielle') return '50000';
+    return '100000';
   }
 
   function buildUniqueLicenceKey(type: LicenceType): string {
@@ -1684,14 +1686,10 @@ WHERE e.id = ${safeId};`;
     const ent = entreprises.find((e) => e.id === entrepriseId);
     const hasExistingDemo = ent?.licences.some((l) => l.type_licence === 'demo');
     const defaultType: LicenceType = hasExistingDemo ? 'mensuelle' : 'demo';
-    const defaultBoutique =
-      targetBoutiqueId ??
-      ent?.boutiques.find((b) => b.is_default)?.id ??
-      ent?.boutiques[0]?.id ??
-      '';
     const today = new Date().toISOString().slice(0, 10);
     setLicenceType(defaultType);
-    setLicenceBoutiqueId(defaultBoutique);
+    // '' = Toute l'entreprise (prioritaire sur les licences par boutique)
+    setLicenceBoutiqueId(targetBoutiqueId ?? '');
     setLicenceStart(today);
     setLicenceEnd(computeLicenceEndForType(today, defaultType));
     setLicencePrix(defaultPriceForType(defaultType));
@@ -1723,19 +1721,16 @@ WHERE e.id = ${safeId};`;
       const dureeMois =
         licenceType === 'annuelle' ? 12 : licenceType === 'semestrielle' ? 6 : 1;
       const ent = entreprises.find((e) => e.id === entrepriseId);
-      const resolvedBoutiqueId =
-        licenceBoutiqueId ||
-        ent?.boutiques.find((b) => b.is_default)?.id ||
-        ent?.boutiques[0]?.id ||
-        null;
+      // Empty string means company-wide licence (boutique_id = null -> takes precedence over boutique licences)
+      const resolvedBoutiqueId = licenceBoutiqueId ? licenceBoutiqueId : null;
 
-      // Check if a licence already exists for this (entreprise_id, boutique_id)
-      const existingForBoutique = ent?.licences.find((l) =>
+      // Check if a licence already exists for this scope (company-wide or specific boutique)
+      const existingForScope = ent?.licences.find((l) =>
         resolvedBoutiqueId ? l.boutique_id === resolvedBoutiqueId : !l.boutique_id,
       );
 
       let saveErr: { message: string } | null = null;
-      if (existingForBoutique) {
+      if (existingForScope) {
         const res = await supabase
           .from('licences')
           .update({
@@ -1748,7 +1743,7 @@ WHERE e.id = ${safeId};`;
             prix: parsedPrix,
             boutique_id: resolvedBoutiqueId,
           })
-          .eq('id', existingForBoutique.id);
+          .eq('id', existingForScope.id);
         saveErr = res.error;
       } else {
         const res = await supabase.from('licences').insert({
@@ -1839,6 +1834,7 @@ WHERE e.id = ${safeId};`;
   function openEditLicenceModal(lic: Licence) {
     setEditLicence(lic);
     setEditLicenceType(lic.type_licence || 'mensuelle');
+    setEditLicenceBoutiqueId(lic.boutique_id ?? '');
     setEditLicenceStart(lic.date_debut);
     setEditLicenceEnd(lic.date_fin);
     setEditLicencePrix(lic.prix != null ? String(lic.prix) : '');
@@ -1855,6 +1851,7 @@ WHERE e.id = ${safeId};`;
     try {
       const updates: Record<string, unknown> = {
         type_licence: editLicenceType,
+        boutique_id: editLicenceBoutiqueId ? editLicenceBoutiqueId : null,
         date_debut: editLicenceStart,
         date_fin: editLicenceEnd,
         statut: editLicenceStatut,
@@ -3124,12 +3121,17 @@ WHERE e.id = ${safeId};`;
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="text-sm font-semibold text-slate-900">{lic.entrepriseNom}</p>
-                            {lic.boutiqueNom && (
+                            {lic.isCompanyWide ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-700">
+                                <Building2 className="w-3 h-3" />
+                                {lang === 'fr' ? 'Entreprise (prioritaire)' : 'Company-wide (priority)'}
+                              </span>
+                            ) : lic.boutiqueNom ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700">
                                 <Store className="w-3 h-3 text-slate-400" />
                                 {lic.boutiqueNom}
                               </span>
-                            )}
+                            ) : null}
                             <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getLicenceStatusBadge(daysLeft < 0 ? 'expired' : lic.statut)}`}>
                               {daysLeft < 0 ? (lang === 'fr' ? 'Expirée' : 'Expired') : getLicenceStatusLabel(lic.statut)}
                             </span>
@@ -4098,10 +4100,13 @@ WHERE e.id = ${safeId};`;
                                       </button>
                                     </div>
                                     <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                                      {(() => {
-                                        const linkedB = lic.boutique_id
-                                          ? e.boutiques.find((b) => b.id === lic.boutique_id)
-                                          : e.boutiques.find((b) => b.is_default) ?? e.boutiques[0];
+                                      {!lic.boutique_id ? (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-700">
+                                          <Building2 className="w-3 h-3" />
+                                          {lang === 'fr' ? 'Entreprise (prioritaire)' : 'Company-wide (priority)'}
+                                        </span>
+                                      ) : (() => {
+                                        const linkedB = e.boutiques.find((b) => b.id === lic.boutique_id);
                                         return linkedB ? (
                                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700">
                                             <Store className="w-3 h-3 text-slate-400" />
@@ -4182,32 +4187,45 @@ WHERE e.id = ${safeId};`;
           <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setShowLicenceModal(null)} />
           <div className="relative bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">{lang === 'fr' ? 'Générer une licence boutique' : 'Generate boutique license'}</h3>
+              <h3 className="text-base font-semibold text-slate-900">{lang === 'fr' ? 'Générer une licence d’exploitation' : 'Generate operating license'}</h3>
               <button onClick={() => setShowLicenceModal(null)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <p className="text-xs text-slate-500">
-              {targetEnt?.nom} — {lang === 'fr' ? 'Forfait 10 000 FCFA / mois par boutique.' : '10,000 FCFA / month per boutique.'}
+              {targetEnt?.nom} — {lang === 'fr' ? '10 000 FCFA/mois · 50 000 FCFA/semestre · 100 000 FCFA/an.' : '10,000 FCFA/mo · 50,000 FCFA/6mo · 100,000 FCFA/yr.'}
             </p>
-            {targetEnt && targetEnt.boutiques.length > 0 && (
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  {lang === 'fr' ? 'Boutique concernée' : 'Target boutique'}
-                </label>
-                <select
-                  value={licenceBoutiqueId}
-                  onChange={(e) => setLicenceBoutiqueId(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                >
-                  {targetEnt.boutiques.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.nom}{b.is_default ? (lang === 'fr' ? ' (Principale)' : ' (Primary)') : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                {lang === 'fr' ? 'Portée de la licence' : 'License scope'}
+              </label>
+              <select
+                value={licenceBoutiqueId}
+                onChange={(e) => setLicenceBoutiqueId(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                <option value="">
+                  {lang === 'fr'
+                    ? 'Toute l’entreprise — toutes les boutiques (prioritaire)'
+                    : 'Entire company — all boutiques (priority)'}
+                </option>
+                {(targetEnt?.boutiques ?? []).map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {lang === 'fr' ? `Boutique : ${b.nom}` : `Boutique: ${b.nom}`}
+                    {b.is_default ? (lang === 'fr' ? ' (Principale)' : ' (Primary)') : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-400 mt-1">
+                {licenceBoutiqueId === ''
+                  ? (lang === 'fr'
+                      ? 'Une licence définie pour l’entreprise prime automatiquement sur les licences par boutique.'
+                      : 'A company-wide license automatically takes precedence over per-boutique licenses.')
+                  : (lang === 'fr'
+                      ? 'Valable uniquement pour cette boutique (sauf si une licence entreprise active existe).'
+                      : 'Applies only to this boutique (unless an active company-wide license exists).')}
+              </p>
+            </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">
                 {lang === 'fr' ? 'Formule de licence' : 'License plan'}
@@ -4216,8 +4234,8 @@ WHERE e.id = ${safeId};`;
                 {([
                   { id: 'demo' as LicenceType, titleFr: 'Démo', titleEn: 'Demo', subFr: '30 jours · 0 FCFA', subEn: '30 days · 0 FCFA' },
                   { id: 'mensuelle' as LicenceType, titleFr: 'Mensuelle', titleEn: 'Monthly', subFr: '1 mois · 10 000 FCFA', subEn: '1 month · 10,000 FCFA' },
-                  { id: 'semestrielle' as LicenceType, titleFr: 'Semestrielle', titleEn: '6 Months', subFr: '6 mois · 60 000 FCFA', subEn: '6 months · 60,000 FCFA' },
-                  { id: 'annuelle' as LicenceType, titleFr: 'Annuelle', titleEn: 'Annual', subFr: '12 mois · 120 000 FCFA', subEn: '12 months · 120,000 FCFA' },
+                  { id: 'semestrielle' as LicenceType, titleFr: 'Semestrielle', titleEn: '6 Months', subFr: '6 mois · 50 000 FCFA', subEn: '6 months · 50,000 FCFA' },
+                  { id: 'annuelle' as LicenceType, titleFr: 'Annuelle', titleEn: 'Annual', subFr: '12 mois · 100 000 FCFA', subEn: '12 months · 100,000 FCFA' },
                 ]).map((opt) => (
                   <button
                     key={opt.id}
@@ -4306,14 +4324,36 @@ WHERE e.id = ${safeId};`;
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                {lang === 'fr' ? 'Portée de la licence' : 'License scope'}
+              </label>
+              <select
+                value={editLicenceBoutiqueId}
+                onChange={(e) => setEditLicenceBoutiqueId(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                <option value="">
+                  {lang === 'fr'
+                    ? 'Toute l’entreprise — toutes les boutiques (prioritaire)'
+                    : 'Entire company — all boutiques (priority)'}
+                </option>
+                {(entreprises.find((x) => x.id === editLicence.entreprise_id)?.boutiques ?? []).map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {lang === 'fr' ? `Boutique : ${b.nom}` : `Boutique: ${b.nom}`}
+                    {b.is_default ? (lang === 'fr' ? ' (Principale)' : ' (Primary)') : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">
                 {lang === 'fr' ? 'Formule de licence' : 'License plan'}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {([
                   { id: 'demo' as LicenceType, labelFr: 'Démo (30j)', labelEn: 'Demo (30d)' },
                   { id: 'mensuelle' as LicenceType, labelFr: 'Mensuelle (10 000)', labelEn: 'Monthly (10,000)' },
-                  { id: 'semestrielle' as LicenceType, labelFr: 'Semestrielle (60 000)', labelEn: '6 Months (60,000)' },
-                  { id: 'annuelle' as LicenceType, labelFr: 'Annuelle (120 000)', labelEn: 'Annual (120,000)' },
+                  { id: 'semestrielle' as LicenceType, labelFr: 'Semestrielle (50 000)', labelEn: '6 Months (50,000)' },
+                  { id: 'annuelle' as LicenceType, labelFr: 'Annuelle (100 000)', labelEn: 'Annual (100,000)' },
                 ]).map((opt) => (
                   <button
                     key={opt.id}
