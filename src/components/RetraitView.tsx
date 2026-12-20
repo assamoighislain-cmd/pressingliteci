@@ -52,6 +52,17 @@ export default function RetraitView() {
   const { role, boutiques, currentBoutique } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
   const [results, setResults] = useState<DepotWithArticles[]>([]);
+  const [totalMatches, setTotalMatches] = useState(0);
+  const [lookupNotices, setLookupNotices] = useState<Array<{
+    id: string;
+    numero: string | null;
+    statut: string;
+    date_depot: string | null;
+    date_retrait: string | null;
+    boutique_id: string | null;
+    total: number;
+    client_nom: string | null;
+  }>>([]);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<DepotWithArticles | null>(null);
   const [avances, setAvances] = useState<DepotAvance[]>([]);
@@ -98,6 +109,8 @@ export default function RetraitView() {
     const trimmed = term.trim();
     if (trimmed.length < 1) {
       setResults([]);
+      setTotalMatches(0);
+      setLookupNotices([]);
       setError(null);
       return;
     }
@@ -108,17 +121,53 @@ export default function RetraitView() {
       const filtered = mapped.filter(
         (d) =>
           (d.numero ?? '').toLowerCase().includes(lower) ||
-          (d.client?.nom ?? '').toLowerCase().includes(lower),
+          (d.client?.nom ?? '').toLowerCase().includes(lower) ||
+          (d.client?.telephone ?? '').toLowerCase().includes(lower),
       );
-      setResults(filtered.slice(0, 20));
+
+      if (filtered.length > 0) {
+        setTotalMatches(filtered.length);
+        setResults(filtered.slice(0, 20));
+        setLookupNotices([]);
+        setError(null);
+        return;
+      }
+
+      // Direct server lookup fallback when no match is found in the local active list
+      // (catches stale caches, legacy unscoped deposits, other boutiques, or already-retired/commande deposits)
+      const directMatches = await db.lookupDepotsByNumero(trimmed);
+      const activeIdsToLoad = directMatches
+        .filter(
+          (m) =>
+            (m.statut === 'EN_COURS' || m.statut === 'COLLECTE') &&
+            (!currentBoutique?.id || !m.boutique_id || m.boutique_id === currentBoutique.id),
+        )
+        .map((m) => m.id);
+
+      const loadedActive: DepotWithArticles[] = [];
+      if (activeIdsToLoad.length > 0) {
+        const fetched = await Promise.all(activeIdsToLoad.map((id) => db.getDepotById(id)));
+        for (const item of fetched) {
+          if (item) loadedActive.push(item);
+        }
+      }
+
+      const loadedIdSet = new Set(loadedActive.map((d) => d.id));
+      const notices = directMatches.filter((m) => !loadedIdSet.has(m.id));
+
+      setTotalMatches(loadedActive.length);
+      setResults(loadedActive.slice(0, 20));
+      setLookupNotices(notices);
       setError(null);
     } catch (err) {
       setResults([]);
+      setTotalMatches(0);
+      setLookupNotices([]);
       setError(err instanceof Error ? err.message : (lang === 'fr' ? 'Erreur de recherche' : 'Search error'));
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [lang]);
+  }, [lang, currentBoutique?.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => search(searchTerm, false), 250);
@@ -400,6 +449,8 @@ export default function RetraitView() {
     setAvanceMode('');
     setSearchTerm('');
     setResults([]);
+    setTotalMatches(0);
+    setLookupNotices([]);
     setError(null);
     setConfirmDelete(false);
     setEditingTraitement(false);
@@ -552,12 +603,20 @@ export default function RetraitView() {
               <div className="flex items-center gap-3">
                 <div
                   className={`px-3 py-1.5 rounded-full text-xs font-medium ${
-                    selected.statut === 'EN_COURS'
+                    selected.statut === 'EN_COURS' || selected.statut === 'COLLECTE'
                       ? 'bg-amber-400/20 text-amber-300'
-                      : 'bg-emerald-400/20 text-emerald-300'
+                      : selected.statut === 'COMMANDE'
+                        ? 'bg-violet-400/20 text-violet-200'
+                        : 'bg-emerald-400/20 text-emerald-300'
                   }`}
                 >
-                  {selected.statut === 'EN_COURS' ? t('retrait.inProgress') : t('retrait.withdrawn')}
+                  {selected.statut === 'EN_COURS'
+                    ? t('retrait.inProgress')
+                    : selected.statut === 'COLLECTE'
+                      ? (lang === 'fr' ? 'Collecté' : 'Collected')
+                      : selected.statut === 'COMMANDE'
+                        ? (lang === 'fr' ? 'Commande' : 'Order')
+                        : t('retrait.withdrawn')}
                 </div>
                 <div className="flex items-center gap-2">
                   {selected.client?.telephone && (() => {
@@ -634,7 +693,7 @@ export default function RetraitView() {
                   <p className="text-sm font-medium text-slate-900">
                     {getTraitementLabelById(selected.type_traitement_id, typesTraitement, selected.traitement)} (×{Number(selected.coefficient)})
                   </p>
-                  {canEditTraitement && selected.statut === 'EN_COURS' && typesTraitement.length > 0 && (
+                  {canEditTraitement && (selected.statut === 'EN_COURS' || selected.statut === 'COLLECTE') && typesTraitement.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setEditingTraitement(true)}
@@ -687,7 +746,7 @@ export default function RetraitView() {
                           <p className="text-xs text-slate-400">
                             {art.quantite} × {formatPrice(Number(art.prix_traitement || art.prix_unitaire))}
                           </p>
-                          {selected.statut === 'EN_COURS' ? (
+                          {selected.statut === 'EN_COURS' || selected.statut === 'COLLECTE' ? (
                             <label className="flex items-center gap-1 text-xs text-slate-400">
                               · {t('retrait.pieces')}:
                               <input
@@ -718,7 +777,7 @@ export default function RetraitView() {
                       <span className={`text-sm font-semibold ${isWithdrawn ? 'text-emerald-700' : 'text-slate-700'}`}>
                         {formatPrice(Number(art.prix_total))}
                       </span>
-                      {selected.statut === 'EN_COURS' && (
+                      {(selected.statut === 'EN_COURS' || selected.statut === 'COLLECTE') && (
                         isWithdrawn ? (
                           <button
                             onClick={() => handleArticleAnnulerRetrait(art.id)}
@@ -922,7 +981,7 @@ export default function RetraitView() {
           </div>
         )}
 
-        {selected.statut === 'EN_COURS' ? (
+        {selected.statut === 'EN_COURS' || selected.statut === 'COLLECTE' ? (
           <div className="space-y-3">
             {/* Règlement section - visible s'il reste à payer */}
             {reste > 0 && (
@@ -1293,9 +1352,71 @@ export default function RetraitView() {
         </div>
       )}
 
-      {!loading && !error && searchTerm && results.length === 0 && (
+      {!loading && !error && searchTerm && results.length === 0 && lookupNotices.length === 0 && (
         <div className="text-center py-8">
           <p className="text-sm text-slate-400">{t('retrait.noResult', { term: searchTerm })}</p>
+        </div>
+      )}
+
+      {!loading && !error && lookupNotices.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide px-1">
+            {lang === 'fr' ? 'Dépôt trouvé hors liste des retraits en cours' : 'Deposit found outside active pickup list'}
+          </p>
+          {lookupNotices.map((m) => {
+            const otherBoutique = m.boutique_id && currentBoutique?.id && m.boutique_id !== currentBoutique.id
+              ? boutiques.find((b) => b.id === m.boutique_id)
+              : null;
+            const isOtherBoutique = Boolean(m.boutique_id && currentBoutique?.id && m.boutique_id !== currentBoutique.id);
+            const statutLabel =
+              m.statut === 'RETIRE'
+                ? (lang === 'fr' ? 'Déjà retiré' : 'Already withdrawn')
+                : m.statut === 'COMMANDE'
+                  ? (lang === 'fr' ? 'Commande (non validée)' : 'Order (not validated)')
+                  : m.statut === 'COLLECTE'
+                    ? (lang === 'fr' ? 'Collecté' : 'Collected')
+                    : (lang === 'fr' ? 'En cours' : 'In progress');
+            return (
+              <div
+                key={m.id}
+                className="p-4 rounded-xl border border-amber-200 bg-amber-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900">
+                    {m.numero ?? '—'} — {m.client_nom ?? t('retrait.unknownClient')}
+                  </p>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    {lang === 'fr' ? 'Statut :' : 'Status:'} <strong>{statutLabel}</strong>
+                    {m.date_retrait && ` (${formatDate(m.date_retrait)})`}
+                    {isOtherBoutique && (
+                      <>
+                        {' · '}
+                        {lang === 'fr' ? 'Boutique :' : 'Store:'}{' '}
+                        <strong>{otherBoutique?.nom ?? (lang === 'fr' ? 'Autre boutique' : 'Other store')}</strong>
+                      </>
+                    )}
+                  </p>
+                </div>
+                {!isOtherBoutique && (m.statut === 'RETIRE' || m.statut === 'COMMANDE') && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const fresh = await db.getDepotById(m.id);
+                      if (!fresh) return;
+                      setAvances([]);
+                      setSuccessData(null);
+                      setSelected(fresh);
+                      const avs = await db.getAvancesForDepot(fresh.id);
+                      setAvances(avs);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-xs font-semibold hover:bg-amber-100 transition-colors flex-shrink-0"
+                  >
+                    {lang === 'fr' ? 'Voir le détail' : 'View details'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -1307,6 +1428,13 @@ export default function RetraitView() {
 
       {results.length > 0 && (
         <div className="space-y-2">
+          {totalMatches > results.length && (
+            <p className="text-xs text-slate-400 text-right">
+              {lang === 'fr'
+                ? `${results.length} affichés sur ${totalMatches} dépôts correspondants — affinez la recherche`
+                : `Showing ${results.length} of ${totalMatches} matching deposits — refine your search`}
+            </p>
+          )}
           {results.map((depot) => (
             <button
               key={depot.id}
@@ -1322,12 +1450,12 @@ export default function RetraitView() {
               <div className="flex items-center gap-3 min-w-0">
                 <div
                   className={`w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                    depot.statut === 'EN_COURS'
+                    depot.statut === 'EN_COURS' || depot.statut === 'COLLECTE'
                       ? 'bg-amber-50 text-amber-500'
                       : 'bg-emerald-50 text-emerald-500'
                   }`}
                 >
-                  {depot.statut === 'EN_COURS' ? (
+                  {depot.statut === 'EN_COURS' || depot.statut === 'COLLECTE' ? (
                     <Clock className="w-5 h-5" />
                   ) : (
                     <Check className="w-5 h-5" />
@@ -1352,12 +1480,20 @@ export default function RetraitView() {
               <div className="flex items-center gap-2 flex-shrink-0 ml-3">
                 <span
                   className={`text-xs font-medium px-2 py-1 rounded-full ${
-                    depot.statut === 'EN_COURS'
+                    depot.statut === 'EN_COURS' || depot.statut === 'COLLECTE'
                       ? 'bg-amber-100 text-amber-700'
-                      : 'bg-emerald-100 text-emerald-700'
+                      : depot.statut === 'COMMANDE'
+                        ? 'bg-violet-100 text-violet-700'
+                        : 'bg-emerald-100 text-emerald-700'
                   }`}
                 >
-                  {depot.statut === 'EN_COURS' ? t('retrait.inProgress') : t('retrait.withdrawn')}
+                  {depot.statut === 'EN_COURS'
+                    ? t('retrait.inProgress')
+                    : depot.statut === 'COLLECTE'
+                      ? (lang === 'fr' ? 'Collecté' : 'Collected')
+                      : depot.statut === 'COMMANDE'
+                        ? (lang === 'fr' ? 'Commande' : 'Order')
+                        : t('retrait.withdrawn')}
                 </span>
                 <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-emerald-400 transition-colors" />
               </div>

@@ -1556,7 +1556,7 @@ export function optimisticPatchDepot(
   );
   updateCached<DepotWithArticles[]>(bKey('depots_retrait', boutiqueId), (list) => {
     if (!list) return null;
-    if (values.statut && values.statut !== 'EN_COURS') {
+    if (values.statut && values.statut !== 'EN_COURS' && values.statut !== 'COLLECTE') {
       return list.filter((d) => d.id !== id);
     }
     return list.map((d) => (d.id === id ? ({ ...d, ...values } as DepotWithArticles) : d));

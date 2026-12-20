@@ -1488,22 +1488,21 @@ export const db = {
   },
 
   async getDepotsForRetrait(): Promise<DepotWithArticles[]> {
-    const cacheKey = bKey('depots_retrait', currentBoutiqueId);
+    const boutiqueAtStart = currentBoutiqueId;
+    const cacheKey = bKey('depots_retrait', boutiqueAtStart);
     return cachedRead(cacheKey, async () => {
-      let q = supabase
-        .from('depots')
-        .select('*, clients(nom, telephone, portal_code), depot_articles(*)')
-        .eq('statut', 'EN_COURS')
-        .order('created_at', { ascending: false })
-        .limit(100);
-      if (currentBoutiqueId) q = q.eq('boutique_id', currentBoutiqueId);
-      const { data, error } = await q;
-      throwIfNetworkError(error);
-      if (error) {
-        console.error('[getDepotsForRetrait]', error.message);
-        throw new Error(error.message);
-      }
-      const mapped = ((data as Record<string, unknown>[]) ?? []).map((depot) => ({
+      const data = await fetchAllPages<Record<string, unknown>>((from, to) => {
+        let q = supabase
+          .from('depots')
+          .select('*, clients(nom, telephone, portal_code), depot_articles(*)')
+          .in('statut', ['EN_COURS', 'COLLECTE'])
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, to);
+        if (boutiqueAtStart) q = q.eq('boutique_id', boutiqueAtStart);
+        return q;
+      });
+      const mapped = data.map((depot) => ({
         ...depot,
         total: Number(depot.total),
         avance_amount: depot.avance_amount != null ? Number(depot.avance_amount) : null,
@@ -1521,9 +1520,43 @@ export const db = {
         client: depot.clients ?? null,
       })) as DepotWithArticles[];
       if (mapped.length === 0) await assertSafeToCacheEmptyList(cacheKey);
-      observeDepotNumeros(mapped, currentBoutiqueId);
+      observeDepotNumeros(mapped, boutiqueAtStart);
       return mapped;
     }, []);
+  },
+
+  async lookupDepotsByNumero(term: string): Promise<Array<{
+    id: string;
+    numero: string | null;
+    statut: string;
+    date_depot: string | null;
+    date_retrait: string | null;
+    boutique_id: string | null;
+    total: number;
+    client_nom: string | null;
+  }>> {
+    const clean = term.trim();
+    if (!clean || isOffline()) return [];
+    const { data, error } = await supabase
+      .from('depots')
+      .select('id, numero, statut, date_depot, date_retrait, boutique_id, total, clients(nom)')
+      .ilike('numero', `%${clean}%`)
+      .order('created_at', { ascending: false })
+      .limit(10);
+    if (error || !Array.isArray(data)) return [];
+    return (data as Record<string, unknown>[]).map((r) => {
+      const clientObj = r.clients as { nom?: string } | null | undefined;
+      return {
+        id: String(r.id),
+        numero: r.numero != null ? String(r.numero) : null,
+        statut: String(r.statut ?? ''),
+        date_depot: r.date_depot != null ? String(r.date_depot) : null,
+        date_retrait: r.date_retrait != null ? String(r.date_retrait) : null,
+        boutique_id: r.boutique_id != null ? String(r.boutique_id) : null,
+        total: Number(r.total ?? 0),
+        client_nom: clientObj?.nom ?? null,
+      };
+    });
   },
 
   async getDepotsForPlanning(): Promise<DepotWithClient[]> {
