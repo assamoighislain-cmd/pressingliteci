@@ -73,7 +73,7 @@ export function printWithFormat(format: PrintFormat) {
   style.textContent =
     format === 'a5'
       ? '@page { size: 148mm 210mm; margin: 0; } @media print { html, body { width: 148mm; height: 210mm; overflow: hidden; margin: 0; padding: 0; } }'
-      : '@page { size: 80mm auto; margin: 0; }';
+      : '@page { size: 80mm auto; margin: 0; } @media print { html, body { width: 80mm; margin: 0; padding: 0; } }';
   document.head.appendChild(style);
 
   document.body.classList.add('printing-receipt');
