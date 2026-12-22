@@ -999,6 +999,8 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
         }
       }
 
+      const finalNumero = createdDepot.numero || numero;
+
       // Award fidelity points
       const ptsRate = entreprise?.fidelite_points_per_unit ?? 1;
       if (ptsRate > 0) {
@@ -1007,7 +1009,7 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
           await db.addFidelitePoints(
             selectedClient.id,
             earnedPts,
-            lang === 'fr' ? `Dépôt ${numero}` : `Deposit ${numero}`,
+            lang === 'fr' ? `Dépôt ${finalNumero}` : `Deposit ${finalNumero}`,
             createdDepot.id,
           );
         }
@@ -1027,7 +1029,7 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
       clearDepotDraft(draftStorageKey);
       setDraftRestored(false);
       setSuccess({
-        numero,
+        numero: finalNumero,
         total: totalFinal,
         totalAvantRemise: grandTotal,
         tauxRemise,

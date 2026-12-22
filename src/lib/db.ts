@@ -44,6 +44,7 @@ import {
   computeNextOnlineDepotNumero,
   generateOfflineDepotNumero,
   computeNextOnlineClientCode,
+  parseDepotNumeroInfo,
   generateOfflineClientCode,
   formatClientCode,
   parseClientCodeInfo,
@@ -1664,25 +1665,96 @@ export const db = {
   },
 
   async insertDepot(row: Record<string, unknown>): Promise<{ data: Depot | null; error: string | null }> {
-    const result = await insert<Depot>({ table: 'depots', rows: row, select: '*' });
-    if (result.data) {
-      const d = result.data as unknown as Record<string, unknown>;
-      const depot = {
-        ...d,
-        total: Number(d.total ?? 0),
-        avance_amount: d.avance_amount != null ? Number(d.avance_amount) : null,
-        coefficient: Number(d.coefficient ?? 1),
-        taux_remise: d.taux_remise != null ? Number(d.taux_remise) : null,
-        montant_remise: d.montant_remise != null ? Number(d.montant_remise) : null,
-        commercial_id: (d.commercial_id as string | null) ?? null,
-        commission_taux: d.commission_taux != null ? Number(d.commission_taux) : null,
-        commission_montant: d.commission_montant != null ? Number(d.commission_montant) : null,
-      } as unknown as Depot;
-      observeDepotNumeros([depot], currentBoutiqueId);
-      optimisticInsertDepot(depot, currentBoutiqueId);
-      return { data: depot, error: null };
+    let currentRow: Record<string, unknown> = { ...row };
+    const excludedSeqs = new Set<number>();
+    const bid = (row.boutique_id as string | null | undefined) ?? currentBoutiqueId;
+
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const result = await insert<Depot>({ table: 'depots', rows: currentRow, select: '*' });
+      if (result.data) {
+        const d = result.data as unknown as Record<string, unknown>;
+        const depot = {
+          ...d,
+          total: Number(d.total ?? 0),
+          avance_amount: d.avance_amount != null ? Number(d.avance_amount) : null,
+          coefficient: Number(d.coefficient ?? 1),
+          taux_remise: d.taux_remise != null ? Number(d.taux_remise) : null,
+          montant_remise: d.montant_remise != null ? Number(d.montant_remise) : null,
+          commercial_id: (d.commercial_id as string | null) ?? null,
+          commission_taux: d.commission_taux != null ? Number(d.commission_taux) : null,
+          commission_montant: d.commission_montant != null ? Number(d.commission_montant) : null,
+        } as unknown as Depot;
+        observeDepotNumeros([depot], bid);
+        optimisticInsertDepot(depot, bid);
+        return { data: depot, error: null };
+      }
+
+      const errMsg = result.error ?? '';
+      const isDuplicateNumero =
+        /duplicate key|unique constraint|23505/i.test(errMsg) &&
+        !errMsg.includes('_pkey');
+
+      if (isDuplicateNumero && attempt < 5) {
+        const rejectedNum = String(currentRow.numero ?? '');
+        const parsed = parseDepotNumeroInfo(rejectedNum);
+        const fallbackYear = currentRow.date_depot
+          ? new Date(String(currentRow.date_depot)).getFullYear() || new Date().getFullYear()
+          : new Date().getFullYear();
+        const targetYear = parsed?.year ?? fallbackYear;
+        const pointCode = parsed ? parsed.pointCode : getBillingPointCode();
+        if (parsed) {
+          excludedSeqs.add(parsed.seq);
+        }
+
+        // If the DB enforces the legacy tenant-wide unique constraint (depots_numero_tenant_key),
+        // scan the whole tenant instead of only the current boutique.
+        const isTenantWideConstraint = /depots_numero_tenant_key/i.test(errMsg);
+        try {
+          const rows = await fetchAllPages<{ numero?: string | null }>((from, to) => {
+            let q = supabase.from('depots').select('numero').order('id', { ascending: true }).range(from, to);
+            if (targetYear <= 2026) {
+              q = q.or(`numero.ilike.%-${targetYear},numero.ilike.D%`);
+            } else {
+              q = q.ilike('numero', `%-${targetYear}`);
+            }
+            if (!isTenantWideConstraint) {
+              if (bid) {
+                q = q.eq('boutique_id', bid);
+              } else {
+                q = q.is('boutique_id', null);
+              }
+            }
+            return q;
+          });
+          const nextNumero = computeNextOnlineDepotNumero(rows, bid, targetYear, pointCode, excludedSeqs);
+          if (nextNumero && nextNumero !== rejectedNum) {
+            currentRow = { ...currentRow, numero: nextNumero };
+            continue;
+          }
+        } catch {
+          // Fall back to advancing offline counter if fetch failed during retry
+          const fallbackNext = computeNextOnlineDepotNumero([], bid, targetYear, pointCode, excludedSeqs);
+          if (fallbackNext && fallbackNext !== rejectedNum) {
+            currentRow = { ...currentRow, numero: fallbackNext };
+            continue;
+          }
+        }
+      }
+
+      if (isDuplicateNumero) {
+        return {
+          data: null,
+          error: `Le numéro de dépôt ${String(currentRow.numero ?? '')} existe déjà. Veuillez réessayer ou vérifier le compteur de départ.`,
+        };
+      }
+
+      return { data: null, error: result.error };
     }
-    return { data: null, error: result.error };
+
+    return {
+      data: null,
+      error: `Impossible d'attribuer un numéro de dépôt unique après plusieurs tentatives (dernier essai : ${String(currentRow.numero ?? '')}).`,
+    };
   },
 
   async insertDepotArticles(rows: Record<string, unknown>[]): Promise<string | null> {
@@ -2162,16 +2234,17 @@ export const db = {
       return previewOfflineDepotNumero(bid, targetYear, pointCode);
     }
     try {
-      const pattern = pointCode ? `${pointCode}-D%-${targetYear}` : `D%-${targetYear}`;
       const rows = await fetchAllPages<{ numero?: string | null }>((from, to) => {
         let q = supabase.from('depots').select('numero').order('id', { ascending: true }).range(from, to);
         if (targetYear <= 2026) {
-          q = q.or(`numero.like.${pattern},numero.like.D-%`);
+          q = q.or(`numero.ilike.%-${targetYear},numero.ilike.D%`);
         } else {
-          q = q.like('numero', pattern);
+          q = q.ilike('numero', `%-${targetYear}`);
         }
         if (bid) {
           q = q.eq('boutique_id', bid);
+        } else {
+          q = q.is('boutique_id', null);
         }
         return q;
       });
@@ -2194,16 +2267,17 @@ export const db = {
     }
 
     try {
-      const pattern = pointCode ? `${pointCode}-D%-${targetYear}` : `D%-${targetYear}`;
       const rows = await fetchAllPages<{ numero?: string | null }>((from, to) => {
         let q = supabase.from('depots').select('numero').order('id', { ascending: true }).range(from, to);
         if (targetYear <= 2026) {
-          q = q.or(`numero.like.${pattern},numero.like.D-%`);
+          q = q.or(`numero.ilike.%-${targetYear},numero.ilike.D%`);
         } else {
-          q = q.like('numero', pattern);
+          q = q.ilike('numero', `%-${targetYear}`);
         }
         if (bid) {
           q = q.eq('boutique_id', bid);
+        } else {
+          q = q.is('boutique_id', null);
         }
         return q;
       });

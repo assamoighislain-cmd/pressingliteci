@@ -547,36 +547,48 @@ async function fetchAllQueuePages<T>(
   return { rows, error: null };
 }
 
-async function resolveDuplicateKeyAndMutateData(m: QueuedMutation): Promise<boolean> {
+async function resolveDuplicateKeyAndMutateData(
+  m: QueuedMutation,
+  errMsg = '',
+  excludedSeqs?: Set<number>,
+): Promise<boolean> {
   if (m.operation !== 'insert') return false;
   if (m.table === 'depots' && 'numero' in m.data) {
     const boutiqueId = (m.data.boutique_id as string | null) ?? null;
-    const parsed = parseDepotNumeroInfo(String(m.data.numero ?? ''));
+    const rejectedNum = String(m.data.numero ?? '');
+    const parsed = parseDepotNumeroInfo(rejectedNum);
     const fallbackYear = m.data.date_depot
       ? new Date(String(m.data.date_depot)).getFullYear() || new Date().getFullYear()
       : new Date().getFullYear();
     const year = parsed?.year ?? fallbackYear;
     const pointCode = parsed ? parsed.pointCode : getBillingPointCode();
-    const pattern = pointCode ? `${pointCode}-D%-${year}` : `D%-${year}`;
+    if (parsed && excludedSeqs) {
+      excludedSeqs.add(parsed.seq);
+    }
+    const isTenantWideConstraint = /depots_numero_tenant_key/i.test(errMsg);
 
     const { rows, error } = await fetchAllQueuePages<{ numero?: string | null }>((from, to) => {
       let q = supabase.from('depots').select('numero').order('id', { ascending: true }).range(from, to);
       if (year <= 2026) {
-        q = q.or(`numero.like.${pattern},numero.like.D-%`);
+        q = q.or(`numero.ilike.%-${year},numero.ilike.D%`);
       } else {
-        q = q.like('numero', pattern);
+        q = q.ilike('numero', `%-${year}`);
       }
-      if (boutiqueId) {
-        q = q.eq('boutique_id', boutiqueId);
-      } else {
-        q = q.is('boutique_id', null);
+      if (!isTenantWideConstraint) {
+        if (boutiqueId) {
+          q = q.eq('boutique_id', boutiqueId);
+        } else {
+          q = q.is('boutique_id', null);
+        }
       }
       return q;
     });
     if (!error) {
-      const nextNumero = computeNextOnlineDepotNumero(rows, boutiqueId, year, pointCode);
-      m.data = { ...m.data, numero: nextNumero };
-      return true;
+      const nextNumero = computeNextOnlineDepotNumero(rows, boutiqueId, year, pointCode, excludedSeqs);
+      if (nextNumero && nextNumero !== rejectedNum) {
+        m.data = { ...m.data, numero: nextNumero };
+        return true;
+      }
     }
   }
   if (m.table === 'clients' && 'code' in m.data) {
@@ -667,7 +679,8 @@ async function executeSingleMutation(
     }
 
     // insert — handle duplicate code/numero, missing schema columns, or already-synced UUID idempotently
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const excludedSeqs = new Set<number>();
+    for (let attempt = 0; attempt < 5; attempt++) {
       const { error } = await supabase.from(m.table).insert(sanitizeMutationData(m.table, m.data));
       if (!error) return { ok: true, transient: false };
 
@@ -684,7 +697,7 @@ async function executeSingleMutation(
         if (msg.includes('_pkey')) {
           return { ok: true, transient: false };
         }
-        if (attempt === 0 && (await resolveDuplicateKeyAndMutateData(m))) {
+        if (attempt < 4 && (await resolveDuplicateKeyAndMutateData(m, msg, excludedSeqs))) {
           continue;
         }
       }

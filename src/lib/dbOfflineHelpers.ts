@@ -165,14 +165,25 @@ export function parseDepotNumeroInfo(numero: string | null | undefined): ParsedD
   if (!numero) return null;
   const trimmed = numero.trim().toUpperCase();
   const match = trimmed.match(/^(?:([A-Z0-9]{1,8})-)?D-?(\d+)-(\d{4})$/);
-  if (!match) return null;
-  const pointCode = match[1] ? normalizeBillingPointCode(match[1]) : '';
-  const seq = parseInt(match[2], 10);
-  const year = parseInt(match[3], 10);
-  if (!Number.isFinite(seq) || seq <= 0 || !Number.isFinite(year) || year < 2000 || year > 2100) {
-    return null;
+  if (match) {
+    const pointCode = match[1] ? normalizeBillingPointCode(match[1]) : '';
+    const seq = parseInt(match[2], 10);
+    const year = parseInt(match[3], 10);
+    if (!Number.isFinite(seq) || seq <= 0 || !Number.isFinite(year) || year < 2000 || year > 2100) {
+      return null;
+    }
+    return { seq, year, pointCode };
   }
-  return { seq, year, pointCode };
+  // Support bare numeric-year numbers (e.g. "500-2026") so they are never ignored by the sequence counter
+  const bareMatch = trimmed.match(/^(\d+)-(\d{4})$/);
+  if (bareMatch) {
+    const seq = parseInt(bareMatch[1], 10);
+    const year = parseInt(bareMatch[2], 10);
+    if (Number.isFinite(seq) && seq > 0 && Number.isFinite(year) && year >= 2000 && year <= 2100) {
+      return { seq, year, pointCode: '' };
+    }
+  }
+  return null;
 }
 
 /**
@@ -1094,12 +1105,23 @@ function resolveOnlineDepotNumeroInternal(
   targetYear: number | undefined,
   pointCodeOverride: string | undefined,
   commit: boolean,
+  extraExcludedSeqs?: Set<number>,
 ): string {
   const year = targetYear ?? new Date().getFullYear();
   const pointCode =
     pointCodeOverride !== undefined ? normalizeBillingPointCode(pointCodeOverride) : getBillingPointCode();
   const customStart = getDepotStartSeq(boutiqueId, year, pointCode);
   const { max: queuedMax, usedSeqs } = collectPendingQueueDepotSeqs(boutiqueId, year, pointCode);
+
+  let excludedMax = 0;
+  if (extraExcludedSeqs) {
+    for (const s of extraExcludedSeqs) {
+      if (Number.isFinite(s) && s > 0) {
+        usedSeqs.add(s);
+        if (s > excludedMax) excludedMax = s;
+      }
+    }
+  }
 
   let dbMax = 0;
   let legacyMax = 0;
@@ -1122,7 +1144,8 @@ function resolveOnlineDepotNumeroInternal(
     const prog = getDepotCustomProgSeq(boutiqueId, year, pointCode);
     const syncedFloor = dbMax >= customStart ? dbMax + 1 : customStart;
     const queuedFloor = queuedMax >= customStart ? queuedMax + 1 : customStart;
-    next = Math.max(customStart, syncedFloor, queuedFloor, prog + 1);
+    const excludedFloor = excludedMax >= customStart ? excludedMax + 1 : customStart;
+    next = Math.max(customStart, syncedFloor, queuedFloor, excludedFloor, prog + 1);
     while (usedSeqs.has(next)) {
       next++;
     }
@@ -1131,7 +1154,10 @@ function resolveOnlineDepotNumeroInternal(
       setExactStoredSeq(depotSeqKey(boutiqueId, year, pointCode), Math.max(dbMax, next));
     }
   } else {
-    next = Math.max(dbMax, legacyMax, queuedMax) + 1;
+    next = Math.max(dbMax, legacyMax, queuedMax, excludedMax) + 1;
+    while (usedSeqs.has(next)) {
+      next++;
+    }
     if (commit) {
       setExactStoredSeq(depotSeqKey(boutiqueId, year, pointCode), next);
     }
@@ -1159,8 +1185,16 @@ export function computeNextOnlineDepotNumero(
   boutiqueId: string | null,
   targetYear?: number,
   pointCodeOverride?: string,
+  extraExcludedSeqs?: Set<number>,
 ): string {
-  return resolveOnlineDepotNumeroInternal(dbRows, boutiqueId, targetYear, pointCodeOverride, true);
+  return resolveOnlineDepotNumeroInternal(
+    dbRows,
+    boutiqueId,
+    targetYear,
+    pointCodeOverride,
+    true,
+    extraExcludedSeqs,
+  );
 }
 
 function resolveOfflineDepotNumeroInternal(
