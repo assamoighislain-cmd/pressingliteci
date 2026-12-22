@@ -107,14 +107,14 @@
   line-height: 1.15;
 }
 
-/* ─── Screen preview for 80mm thermal ticket (72mm printable width) ─── */
+/* ─── Screen preview for 80mm ticket ─── */
 .print-format-ticket {
-  width: 72mm;
+  width: 80mm;
   max-width: 100%;
-  padding: 1.5mm 2mm;
+  padding: 1mm 2mm;
   box-sizing: border-box;
-  font-size: 13px;
-  line-height: 1.35;
+  font-size: 17px;
+  line-height: 1.4;
   font-family: 'Lucida Console', 'Courier New', Courier, monospace;
   font-weight: 700;
   background: white;
@@ -128,8 +128,8 @@
   box-sizing: border-box;
 }
 .print-format-ticket .receipt-title {
-  font-size: 19px;
-  letter-spacing: 0.5px;
+  font-size: 26px;
+  letter-spacing: 1px;
   line-height: 1.15;
   text-transform: uppercase;
   font-weight: 900;
@@ -143,9 +143,9 @@
 }
 .print-format-ticket .receipt-logo-ticket {
   display: block;
-  margin: 0 auto 1.5mm auto;
-  max-height: 16mm;
-  max-width: 46mm;
+  margin: 0 auto 2mm auto;
+  max-height: 18mm;
+  max-width: 52mm;
   width: auto;
   height: auto;
   object-fit: contain;
@@ -157,11 +157,11 @@
   padding: 0;
 }
 .print-format-ticket table {
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 700;
   width: 100%;
   border-collapse: separate;
-  border-spacing: 0 1.5mm;
+  border-spacing: 0 2mm;
 }
 .print-format-ticket table th {
   padding: 0;
@@ -182,12 +182,12 @@
   height: 0;
 }
 .print-format-ticket .ticket-total-row {
-  font-size: 16px;
+  font-size: 22px;
   font-weight: 900;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.3px;
 }
 .print-format-ticket .ticket-reste-row {
-  font-size: 15px;
+  font-size: 20px;
   font-weight: 900;
 }
 
@@ -580,15 +580,15 @@
     line-height: 1.15;
   }
 
-  /* Ticket 80mm (72mm printable width) — thermal printer optimized */
+  /* Ticket 80mm — thermal printer optimized */
   .print-format-ticket {
-    width: 72mm;
-    max-width: 72mm;
-    padding: 0 1.5mm;
+    width: 80mm;
+    max-width: 80mm;
+    padding: 0 2mm;
     margin: 0 auto;
     box-sizing: border-box;
-    font-size: 13px;
-    line-height: 1.35;
+    font-size: 17px;
+    line-height: 1.4;
     font-family: 'Lucida Console', 'Courier New', Courier, monospace;
     font-weight: 700;
     color: #000;
@@ -602,8 +602,8 @@
     box-sizing: border-box;
   }
   .print-format-ticket .receipt-title {
-    font-size: 19px;
-    letter-spacing: 0.5px;
+    font-size: 26px;
+    letter-spacing: 1px;
     line-height: 1.15;
     text-transform: uppercase;
     font-weight: 900;
@@ -615,9 +615,9 @@
   }
   .print-format-ticket .receipt-logo-ticket {
     display: block;
-    margin: 0 auto 1.5mm auto;
-    max-height: 16mm;
-    max-width: 46mm;
+    margin: 0 auto 2mm auto;
+    max-height: 18mm;
+    max-width: 52mm;
     width: auto;
     height: auto;
     object-fit: contain;
@@ -628,11 +628,11 @@
     padding: 0;
   }
   .print-format-ticket table {
-    font-size: 12px;
+    font-size: 16px;
     font-weight: 700;
     width: 100%;
     border-collapse: separate;
-    border-spacing: 0 1.5mm;
+    border-spacing: 0 2mm;
   }
   .print-format-ticket .ticket-sep {
     border: none;
@@ -645,11 +645,11 @@
     margin: 2px 0;
   }
   .print-format-ticket .ticket-total-row {
-    font-size: 16px;
+    font-size: 22px;
     font-weight: 900;
   }
   .print-format-ticket .ticket-reste-row {
-    font-size: 15px;
+    font-size: 20px;
     font-weight: 900;
   }
 

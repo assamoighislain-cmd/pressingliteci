@@ -128,27 +128,27 @@ function TicketReceipt({
         )}
         <p className="receipt-title">{entreprise?.nom ?? ''}</p>
         {entreprise?.telephone && (
-          <p style={{ fontSize: '13px', fontWeight: 800, margin: 0 }}>
+          <p style={{ fontSize: '17px', fontWeight: 800, margin: 0 }}>
             {lang === 'fr' ? 'Tél' : 'Tel'}: {entreprise.telephone}
           </p>
         )}
         {(entreprise?.adresse || entreprise?.ville) && (
-          <p style={{ fontSize: '12px', fontWeight: 700, margin: 0 }}>
+          <p style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>
             {[entreprise?.adresse, entreprise?.ville].filter(Boolean).join(', ')}
           </p>
         )}
         {entreprise?.email && (
-          <p style={{ fontSize: '11.5px', fontWeight: 700, margin: 0 }}>{entreprise.email}</p>
+          <p style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>{entreprise.email}</p>
         )}
         {entreprise?.slogan && (
-          <p style={{ fontSize: '12px', fontWeight: 700, margin: 0, fontStyle: 'italic' }}>{entreprise.slogan}</p>
+          <p style={{ fontSize: '16px', fontWeight: 700, margin: 0, fontStyle: 'italic' }}>{entreprise.slogan}</p>
         )}
       </div>
 
       {double}
 
       {/* ── Invoice number ── */}
-      <div style={{ textAlign: 'center', fontWeight: 900, fontSize: '15px', letterSpacing: '0.3px' }}>
+      <div style={{ textAlign: 'center', fontWeight: 900, fontSize: '20px', letterSpacing: '0.5px' }}>
         {lang === 'fr' ? 'FACTURE' : 'INVOICE'} N° {data.numero}
       </div>
 
@@ -156,20 +156,20 @@ function TicketReceipt({
 
       {/* ── Client info ── */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-        <div style={{ fontWeight: 900, fontSize: '13.5px', overflowWrap: 'break-word' }}>
+        <div style={{ fontWeight: 900, overflowWrap: 'break-word' }}>
           {data.clientNom}
         </div>
         {data.clientTel && (
-          <div style={{ fontWeight: 800, fontSize: '12.5px', whiteSpace: 'nowrap' }}>
+          <div style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
             {lang === 'fr' ? 'Tél' : 'Tel'}: {data.clientTel}
           </div>
         )}
-        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1mm', fontSize: '12px', fontWeight: 700, marginTop: '1px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1mm', fontSize: '16px', fontWeight: 700 }}>
           <span>{lang === 'fr' ? 'Dépôt' : 'Date'}: {formatDateShort(data.dateDepot)}</span>
           <span>{data.traitement}</span>
         </div>
         {data.dateRetraitPrevue && (
-          <div style={{ fontSize: '12px', fontWeight: 700 }}>
+          <div style={{ fontSize: '16px', fontWeight: 700 }}>
             {t('retrait.retraitPrevu')}: <span style={{ fontWeight: 900 }}>{formatDateShort(data.dateRetraitPrevue)}</span>
           </div>
         )}
@@ -194,7 +194,7 @@ function TicketReceipt({
                 <td style={{ paddingTop: '1px', paddingBottom: '1px', verticalAlign: 'top' }}>
                   <div>{art.designation}</div>
                   {details.length > 0 && (
-                    <div style={{ fontSize: '11px', fontStyle: 'italic', fontWeight: 600 }}>
+                    <div style={{ fontSize: '14px', fontStyle: 'italic', fontWeight: 600 }}>
                       {details.join(' / ')}
                     </div>
                   )}
@@ -225,31 +225,31 @@ function TicketReceipt({
       <div>
         {data.tauxRemise != null && data.tauxRemise > 0 && (
           <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '12px', fontWeight: 700, marginBottom: '1.5mm' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '16px', fontWeight: 700, marginBottom: '2mm' }}>
               <span>{t('depot.subtotal')}</span>
               <span style={{ whiteSpace: 'nowrap' }}>{formatPrice(data.totalAvantRemise ?? 0)}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '12px', fontWeight: 700, marginBottom: '1.5mm' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '16px', fontWeight: 700, marginBottom: '2mm' }}>
               <span>{t('depot.discount', { rate: data.tauxRemise })}</span>
               <span style={{ whiteSpace: 'nowrap' }}>-{formatPrice(data.montantRemise ?? 0)}</span>
             </div>
           </>
         )}
         {data.modeReglementRemise != null && data.modeReglementRemise > 0 && (
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '12px', fontWeight: 700, marginBottom: '1.5mm' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '16px', fontWeight: 700, marginBottom: '2mm' }}>
             <span>{lang === 'fr' ? `Remise ${data.modeReglementTauxRemise}%` : `Discount ${data.modeReglementTauxRemise}%`}</span>
             <span style={{ whiteSpace: 'nowrap' }}>-{formatPrice(data.modeReglementRemise)}</span>
           </div>
         )}
 
-        <div className="ticket-total-row" style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', marginTop: '1.5mm' }}>
+        <div className="ticket-total-row" style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', marginTop: '2mm' }}>
           <span>TOTAL</span>
           <span style={{ whiteSpace: 'nowrap' }}>{formatPrice(data.total)}</span>
         </div>
 
         {dashed}
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '12px', fontWeight: 700, marginBottom: '1.5mm' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '16px', fontWeight: 700, marginBottom: '2mm' }}>
           <span>{t('retrait.payment')}</span>
           <span style={{ fontWeight: 900, textAlign: 'right' }}>{formatReceiptPaymentModes(data, modesReglement)}</span>
         </div>
@@ -257,7 +257,7 @@ function TicketReceipt({
         {data.reglements && data.reglements.length > 0 && (
           <>
             {data.reglements.map((r, i) => (
-              <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '12px', fontWeight: 700, marginBottom: '1.5mm' }}>
+              <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '16px', fontWeight: 700, marginBottom: '2mm' }}>
                 <span>
                   {formatDateShort(r.datePaiement)} {r.modeReglement ? getModeReglementLabel(r.modeReglement, modesReglement) : ''}
                 </span>
@@ -268,7 +268,7 @@ function TicketReceipt({
         )}
 
         {dashed}
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '14px', fontWeight: 900, marginTop: '1.5mm' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', fontSize: '18px', fontWeight: 900, marginTop: '2mm' }}>
           <span>{lang === 'fr' ? 'PAYÉ' : 'PAID'}</span>
           <span style={{ whiteSpace: 'nowrap' }}>{formatPrice(totalPaye)}</span>
         </div>
@@ -292,17 +292,17 @@ function TicketReceipt({
       </div>
 
       {/* ── Footer ── */}
-      <div style={{ textAlign: 'center', fontSize: '11.5px', fontWeight: 700, lineHeight: '1.35' }}>
+      <div style={{ textAlign: 'center', fontSize: '15px', fontWeight: 700, lineHeight: '1.35' }}>
         {footerMessage ? (
           <p style={{ margin: 0 }}>{footerMessage.replace(/\n/g, ' ')}</p>
         ) : (
           <p style={{ margin: 0 }}>{lang === 'fr' ? 'Merci de votre confiance' : 'Thank you for your trust'}</p>
         )}
-        <p style={{ margin: '2px 0 0', fontSize: '11px', fontWeight: 700 }}>
+        <p style={{ margin: '2px 0 0', fontSize: '14px', fontWeight: 700 }}>
           {lang === 'fr' ? 'Conservez ce ticket pour le retrait' : 'Keep this ticket for pickup'}
         </p>
         {operatorName && (
-          <p style={{ margin: '3px 0 0', fontSize: '11px', fontWeight: 800 }}>
+          <p style={{ margin: '3px 0 0', fontSize: '14px', fontWeight: 800 }}>
             {lang === 'fr' ? 'Établi par' : 'Served by'} : {operatorName}
           </p>
         )}
@@ -312,7 +312,7 @@ function TicketReceipt({
       {data.notes && (
         <>
           {dashed}
-          <div style={{ fontSize: '11.5px', fontWeight: 700 }}>
+          <div style={{ fontSize: '15px', fontWeight: 700 }}>
             <span style={{ fontWeight: 900 }}>{t('retrait.notes')}:</span> {data.notes}
           </div>
         </>
