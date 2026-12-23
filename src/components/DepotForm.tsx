@@ -304,7 +304,7 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
   const [creatingClient, setCreatingClient] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [entreprise, setEntreprise] = useState<Entreprise | null>(null);
-  const [printFormat, setPrintFormat] = useState<PrintFormat>('a5');
+  const [printFormat, setPrintFormat] = useState<PrintFormat>('ticket');
   const [previewMode, setPreviewMode] = useState<'receipt' | 'labels'>('receipt');
   const [billingPointCode, setBillingPointCodeState] = useState<string>(() => getBillingPointCode());
   const [showBillingPointPicker, setShowBillingPointPicker] = useState(false);

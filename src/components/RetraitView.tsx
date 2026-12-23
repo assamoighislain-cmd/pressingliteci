@@ -45,7 +45,7 @@ import PrintableLabels from '@/components/PrintableLabels';
 import EditDepotTraitementModal from '@/components/EditDepotTraitementModal';
 import { printWithFormat, printDepotLabels } from '@/lib/print';
 import { useAuth } from '@/lib/auth';
-import { Entreprise, DepotAvance, resolveReceiptHeader } from '@/types';
+import { Entreprise, Boutique, DepotAvance, resolveReceiptHeader } from '@/types';
 
 export default function RetraitView() {
   const { t, lang } = useI18n();
@@ -74,8 +74,10 @@ export default function RetraitView() {
   const [success, setSuccess] = useState<string | null>(null);
   const [successData, setSuccessData] = useState<ReceiptData | null>(null);
   const [retraitSuccessData, setRetraitSuccessData] = useState<ReceiptData | null>(null);
+  const [retraitSuccessBoutique, setRetraitSuccessBoutique] = useState<Boutique | null>(null);
+  const [retraitSuccessDepot, setRetraitSuccessDepot] = useState<DepotWithArticles | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [printFormat, setPrintFormat] = useState<PrintFormat>('a5');
+  const [printFormat, setPrintFormat] = useState<PrintFormat>('ticket');
   const [typesTraitement, setTypesTraitement] = useState<TypeTraitement[]>([]);
   const [modesReglement, setModesReglement] = useState<ModeReglementRow[]>([]);
   const [entreprise, setEntreprise] = useState<Entreprise | null>(null);
@@ -189,9 +191,13 @@ export default function RetraitView() {
     if (selected) {
       setSuccessData(null);
       setRetraitSuccessData(null);
+      setRetraitSuccessBoutique(null);
+      setRetraitSuccessDepot(null);
     } else if (!success) {
       setSuccessData(null);
       setRetraitSuccessData(null);
+      setRetraitSuccessBoutique(null);
+      setRetraitSuccessDepot(null);
     }
   }, [selected, success]);
 
@@ -377,8 +383,10 @@ export default function RetraitView() {
         return;
       }
 
-      const updatedSelected = { ...selected, mode_reglement: finalModeReglement };
+      const updatedSelected = { ...selected, mode_reglement: finalModeReglement, statut: 'RETIRE' as const, date_retrait: now };
       setRetraitSuccessData(buildReceiptData(updatedSelected, avances));
+      setRetraitSuccessBoutique(selectedBoutique);
+      setRetraitSuccessDepot(updatedSelected);
       setSuccess(selected.numero);
       setSelected(null);
       setAvances([]);
@@ -434,6 +442,16 @@ export default function RetraitView() {
     };
   }
 
+  function computeReceiptTotalPaye(data: ReceiptData): number {
+    if (data.modeReglement === 'PAYER_DEPOT' || data.modeReglement === 'SOLDE') {
+      return data.total;
+    }
+    if (data.reglements && data.reglements.length > 0) {
+      return data.reglements.reduce((sum, r) => sum + Number(r.montant || 0), 0);
+    }
+    return data.avanceAmount ?? 0;
+  }
+
   function handlePrintRetired(fmt: PrintFormat) {
     setPrintFormat(fmt);
     setTimeout(() => printWithFormat(fmt), 100);
@@ -443,6 +461,8 @@ export default function RetraitView() {
     setSuccess(null);
     setSuccessData(null);
     setRetraitSuccessData(null);
+    setRetraitSuccessBoutique(null);
+    setRetraitSuccessDepot(null);
     setSelected(null);
     setAvances([]);
     setAvanceInput('');
@@ -490,8 +510,13 @@ export default function RetraitView() {
     }
   }
 
-  // Success screen
+  // Success screen (aligned with DepotForm receipt & summary layout)
   if (success) {
+    const successBoutique = retraitSuccessBoutique ?? currentBoutique;
+    const successReceiptHeader = resolveReceiptHeader(entreprise, successBoutique);
+    const successTotalPaye = retraitSuccessData ? computeReceiptTotalPaye(retraitSuccessData) : 0;
+    const successReste = retraitSuccessData ? Math.max(0, retraitSuccessData.total - successTotalPaye) : 0;
+
     return (
       <div className="max-w-lg mx-auto">
         <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-8 text-center no-print">
@@ -502,6 +527,76 @@ export default function RetraitView() {
           <p className="text-sm text-slate-500 mt-1">
             {t('retrait.depositWithdrawnMsg', { num: success })}
           </p>
+
+          {retraitSuccessData && (
+            <div className="mt-6 rounded-xl bg-slate-50 p-5 text-left space-y-1">
+              <div className="flex justify-between py-2">
+                <span className="text-sm text-slate-500">{t('depot.number')}</span>
+                <span className="text-sm font-semibold text-slate-900">{retraitSuccessData.numero}</span>
+              </div>
+              <div className="flex justify-between py-2 border-t border-slate-100">
+                <span className="text-sm text-slate-500">{t('depot.client')}</span>
+                <span className="text-sm font-semibold text-slate-900">{retraitSuccessData.clientNom}</span>
+              </div>
+              {retraitSuccessData.dateRetraitPrevue && (
+                <div className="flex justify-between py-2 border-t border-slate-100">
+                  <span className="text-sm text-slate-500 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5" /> {t('depot.retraitDate')}
+                  </span>
+                  <span className="text-sm font-semibold text-sky-600">
+                    {formatDate(retraitSuccessData.dateRetraitPrevue)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between py-2 border-t border-slate-100">
+                <span className="text-sm text-slate-500">{t('depot.total')}</span>
+                <span className="text-sm font-semibold text-slate-900">
+                  {formatPrice(retraitSuccessData.total)}
+                </span>
+              </div>
+              {(retraitSuccessData.tauxRemise ?? 0) > 0 && (
+                <>
+                  <div className="flex justify-between py-2 border-t border-slate-100">
+                    <span className="text-sm text-slate-500">{t('depot.subtotal')}</span>
+                    <span className="text-sm text-slate-500 line-through">
+                      {formatPrice(retraitSuccessData.totalAvantRemise ?? 0)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-2 border-t border-slate-100">
+                    <span className="text-sm text-emerald-600">
+                      {t('depot.discount', { rate: retraitSuccessData.tauxRemise ?? 0 })}
+                    </span>
+                    <span className="text-sm font-semibold text-emerald-600">
+                      −{formatPrice(retraitSuccessData.montantRemise ?? 0)}
+                    </span>
+                  </div>
+                </>
+              )}
+              {retraitSuccessData.reglements && retraitSuccessData.reglements.length > 0 && (
+                <div className="py-2 border-t border-slate-100 space-y-1">
+                  <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">
+                    {lang === 'fr' ? 'Règlements encaissés' : 'Payments received'}
+                  </span>
+                  {retraitSuccessData.reglements.map((r, idx) => (
+                    <div key={idx} className="flex justify-between text-sm">
+                      <span className="text-slate-600">
+                        {r.modeReglement ? getModeReglementLabel(r.modeReglement, modesReglement) : '—'}
+                      </span>
+                      <span className="font-semibold text-emerald-600">{formatPrice(r.montant)}</span>
+                    </div>
+                  ))}
+                  {successReste > 0 && (
+                    <div className="flex justify-between text-sm pt-1 border-t border-slate-100">
+                      <span className="text-red-500 font-medium">{t('depot.remainingToPay')}</span>
+                      <span className="font-semibold text-red-600">
+                        {formatPrice(successReste)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="mt-5 space-y-2">
             <div className="flex gap-2">
@@ -517,19 +612,28 @@ export default function RetraitView() {
               >
                 <Receipt className="w-4 h-4" /> Ticket 80mm
               </button>
+              {retraitSuccessDepot && (
+                <button
+                  onClick={async () => {
+                    setShowLabels(true);
+                    const { error: lblErr } = await printDepotLabels(retraitSuccessDepot, entreprise);
+                    if (lblErr) setError(lblErr);
+                    setShowLabels(false);
+                  }}
+                  className="flex-1 px-4 py-2.5 rounded-lg border font-medium text-sm transition-colors flex items-center justify-center gap-2 border-slate-200 text-slate-700 hover:bg-slate-50"
+                >
+                  <Tags className="w-4 h-4" /> {lang === 'fr' ? 'Étiquettes' : 'Labels'}
+                </button>
+              )}
             </div>
             {retraitSuccessData?.clientTel && (() => {
-              const totalPaye = retraitSuccessData.modeReglement === 'PAYER_DEPOT' || retraitSuccessData.modeReglement === 'SOLDE'
-                ? retraitSuccessData.total
-                : retraitSuccessData.avanceAmount ?? 0;
-              const reste = Math.max(0, retraitSuccessData.total - totalPaye);
               const waMessage = buildWhatsAppMessage({
-                entrepriseNom: receiptHeader.nom,
-                entrepriseTelephone: receiptHeader.telephone,
-                entrepriseAdresse: receiptHeader.adresse,
-                entrepriseVille: receiptHeader.ville,
-                entrepriseEmail: receiptHeader.email,
-                entrepriseSlogan: receiptHeader.slogan,
+                entrepriseNom: successReceiptHeader.nom,
+                entrepriseTelephone: successReceiptHeader.telephone,
+                entrepriseAdresse: successReceiptHeader.adresse,
+                entrepriseVille: successReceiptHeader.ville,
+                entrepriseEmail: successReceiptHeader.email,
+                entrepriseSlogan: successReceiptHeader.slogan,
                 entrepriseId: entreprise?.id,
                 numero: retraitSuccessData.numero,
                 clientNom: retraitSuccessData.clientNom,
@@ -543,7 +647,7 @@ export default function RetraitView() {
                 tauxRemise: retraitSuccessData.tauxRemise,
                 montantRemise: retraitSuccessData.montantRemise,
                 articles: retraitSuccessData.articles,
-                reste,
+                reste: successReste,
                 notes: retraitSuccessData.notes,
               });
               const waUrl = buildWhatsAppUrl(retraitSuccessData.clientTel, waMessage);
@@ -567,8 +671,19 @@ export default function RetraitView() {
           </div>
         </div>
 
-        {/* Hidden printable receipt */}
-        {retraitSuccessData && <PrintableReceipt key={success} data={retraitSuccessData} format={printFormat} modesReglement={modesReglement} entreprise={entreprise} boutique={selectedBoutique} />}
+        {retraitSuccessData && (
+          <PrintableReceipt
+            key={success}
+            data={retraitSuccessData}
+            format={printFormat}
+            modesReglement={modesReglement}
+            entreprise={entreprise}
+            boutique={successBoutique}
+          />
+        )}
+        {showLabels && retraitSuccessDepot && (
+          <PrintableLabels depot={retraitSuccessDepot} entreprise={entreprise} />
+        )}
       </div>
     );
   }
@@ -584,9 +699,10 @@ export default function RetraitView() {
     const allWithdrawn = withdrawnCount === selected.articles.length;
 
     return (
-      <div className="max-w-2xl mx-auto space-y-5">
+      <>
+      <div className="max-w-2xl mx-auto space-y-5 no-print">
         <button
-          onClick={() => { setSelected(null); setAvances([]); setSuccessData(null); setRetraitSuccessData(null); setEditingTraitement(false); }}
+          onClick={() => { setSelected(null); setAvances([]); setSuccessData(null); setRetraitSuccessData(null); setRetraitSuccessBoutique(null); setRetraitSuccessDepot(null); setEditingTraitement(false); }}
           className="flex items-center gap-1 text-sm text-slate-400 hover:text-slate-600 transition-colors"
         >
           <X className="w-4 h-4" /> {t('retrait.backToSearch')}
@@ -1177,10 +1293,8 @@ export default function RetraitView() {
               </button>
               {selected.client?.telephone && (() => {
                 const receipt = buildReceiptData(selected, avances);
-                const totalPaye = receipt.modeReglement === 'PAYER_DEPOT' || receipt.modeReglement === 'SOLDE'
-                  ? receipt.total
-                  : receipt.avanceAmount ?? 0;
-                const reste = Math.max(0, receipt.total - totalPaye);
+                const receiptPaid = computeReceiptTotalPaye(receipt);
+                const receiptReste = Math.max(0, receipt.total - receiptPaid);
                 const waMessage = buildWhatsAppMessage({
                   entrepriseNom: receiptHeader.nom,
                   entrepriseTelephone: receiptHeader.telephone,
@@ -1201,7 +1315,7 @@ export default function RetraitView() {
                   tauxRemise: receipt.tauxRemise,
                   montantRemise: receipt.montantRemise,
                   articles: receipt.articles,
-                  reste,
+                  reste: receiptReste,
                   notes: receipt.notes,
                 });
                 const waUrl = buildWhatsAppUrl(selected.client.telephone, waMessage);
@@ -1217,9 +1331,6 @@ export default function RetraitView() {
                 );
               })()}
             </div>
-            {detailReceiptData && (
-              <PrintableReceipt key={selected.id} data={detailReceiptData} format={printFormat} modesReglement={modesReglement} entreprise={entreprise} boutique={selectedBoutique} />
-            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -1254,10 +1365,8 @@ export default function RetraitView() {
                 <Tags className="w-4 h-4" /> {lang === 'fr' ? 'Étiquettes' : 'Labels'}
               </button>
               {detailReceiptData?.clientTel && (() => {
-                const totalPaye = detailReceiptData.modeReglement === 'PAYER_DEPOT' || detailReceiptData.modeReglement === 'SOLDE'
-                  ? detailReceiptData.total
-                  : detailReceiptData.avanceAmount ?? 0;
-                const reste = Math.max(0, detailReceiptData.total - totalPaye);
+                const receiptPaid = computeReceiptTotalPaye(detailReceiptData);
+                const receiptReste = Math.max(0, detailReceiptData.total - receiptPaid);
                 const waMessage = buildWhatsAppMessage({
                   entrepriseNom: receiptHeader.nom,
                   entrepriseTelephone: receiptHeader.telephone,
@@ -1278,7 +1387,7 @@ export default function RetraitView() {
                   tauxRemise: detailReceiptData.tauxRemise,
                   montantRemise: detailReceiptData.montantRemise,
                   articles: detailReceiptData.articles,
-                  reste,
+                  reste: receiptReste,
                   notes: detailReceiptData.notes,
                 });
                 const waUrl = buildWhatsAppUrl(detailReceiptData.clientTel, waMessage);
@@ -1294,10 +1403,6 @@ export default function RetraitView() {
                 );
               })()}
             </div>
-            {detailReceiptData && (
-              <PrintableReceipt key={selected.id} data={detailReceiptData} format={printFormat} modesReglement={modesReglement} entreprise={entreprise} boutique={selectedBoutique} />
-            )}
-            {showLabels && <PrintableLabels depot={selected} entreprise={entreprise} />}
           </div>
         )}
 
@@ -1316,6 +1421,22 @@ export default function RetraitView() {
           />
         )}
       </div>
+
+      {/* Receipt preview & print container — identical to DepotForm */}
+      {detailReceiptData && (
+        <div className="max-w-lg mx-auto mt-5">
+          <PrintableReceipt
+            key={selected.id}
+            data={detailReceiptData}
+            format={printFormat}
+            modesReglement={modesReglement}
+            entreprise={entreprise}
+            boutique={selectedBoutique}
+          />
+        </div>
+      )}
+      {showLabels && <PrintableLabels depot={selected} entreprise={entreprise} />}
+      </>
     );
   }
 
