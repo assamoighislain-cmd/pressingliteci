@@ -1997,7 +1997,7 @@ WHERE e.id = ${safeId};`;
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6">
       {!isOnline && (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
@@ -5087,17 +5087,17 @@ function UsageTab({
       </div>
 
       {/* Usage table — desktop */}
-      <div className="hidden sm:block bg-white rounded-xl border border-slate-100 shadow-sm overflow-x-auto">
+      <div className="hidden md:block bg-white rounded-xl border border-slate-100 shadow-sm overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 border-b border-slate-100">
-            <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide">
-              <th className="px-4 py-3">{fr ? 'Entreprise' : 'Company'}</th>
-              <th className="px-3 py-3 text-right">{fr ? 'Dépôts' : 'Deposits'}</th>
-              <th className="px-3 py-3 text-right">{fr ? 'Clients' : 'Clients'}</th>
-              <th className="px-3 py-3 text-right">{fr ? 'Articles' : 'Items'}</th>
-              <th className="px-3 py-3 text-right">{fr ? 'Boutiques' : 'Shops'}</th>
-              <th className="px-3 py-3 text-right">CA (FCFA)</th>
-              <th className="px-4 py-3 text-right">{fr ? 'Dernière utilisation' : 'Last used'}</th>
+            <tr className="text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wide whitespace-nowrap">
+              <th className="px-3 py-2.5">{fr ? 'Entreprise' : 'Company'}</th>
+              <th className="px-2.5 py-2.5 text-right">{fr ? 'Dépôts' : 'Deposits'}</th>
+              <th className="px-2.5 py-2.5 text-right">{fr ? 'Clients' : 'Clients'}</th>
+              <th className="px-2.5 py-2.5 text-right">{fr ? 'Articles' : 'Items'}</th>
+              <th className="px-2.5 py-2.5 text-right">{fr ? 'Boutiques' : 'Shops'}</th>
+              <th className="px-2.5 py-2.5 text-right">CA (FCFA)</th>
+              <th className="px-3 py-2.5 text-right">{fr ? 'Dernière utilisation' : 'Last used'}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-50">
@@ -5106,21 +5106,33 @@ function UsageTab({
               const isActive = formatted.daysSince <= 7;
               return (
                 <tr key={e.entreprise_id} className="hover:bg-slate-50/50 transition-colors">
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
+                  <td className="px-3 py-2.5 max-w-[240px] lg:max-w-[300px]">
+                    <div className="flex items-center gap-2 min-w-0">
                       <Building2 className="w-4 h-4 text-sky-400 flex-shrink-0" />
-                      <span className="font-medium text-slate-900 truncate">{e.ent_nom}</span>
+                      <span className="font-medium text-slate-900 truncate" title={e.ent_nom}>
+                        {e.ent_nom}
+                      </span>
                       <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium border flex-shrink-0 ${e.ent_statut === 'active' ? 'bg-emerald-50 text-emerald-600 border-emerald-200' : e.ent_statut === 'demo' ? 'bg-sky-50 text-sky-600 border-sky-200' : e.ent_statut === 'suspended' ? 'bg-red-50 text-red-600 border-red-200' : 'bg-amber-50 text-amber-600 border-amber-200'}`}>
                         {e.ent_statut === 'pending' ? (fr ? 'Attente' : 'Pending') : e.ent_statut === 'demo' ? (fr ? 'Démo' : 'Demo') : e.ent_statut === 'suspended' ? (fr ? 'Susp.' : 'Susp.') : (fr ? 'Active' : 'Active')}
                       </span>
                     </div>
                   </td>
-                  <td className="px-3 py-3 text-right font-medium text-slate-700">{e.total_depots.toLocaleString('fr-FR')}</td>
-                  <td className="px-3 py-3 text-right text-slate-600">{e.total_clients.toLocaleString('fr-FR')}</td>
-                  <td className="px-3 py-3 text-right text-slate-600">{e.total_articles}</td>
-                  <td className="px-3 py-3 text-right text-slate-600">{e.total_boutiques}</td>
-                  <td className="px-3 py-3 text-right font-medium text-emerald-600">{Number(e.total_revenue).toLocaleString('fr-FR')}</td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                  <td className="px-2.5 py-2.5 text-right font-medium text-slate-700 whitespace-nowrap tabular-nums">
+                    {e.total_depots.toLocaleString('fr-FR')}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right text-slate-600 whitespace-nowrap tabular-nums">
+                    {e.total_clients.toLocaleString('fr-FR')}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right text-slate-600 whitespace-nowrap tabular-nums">
+                    {e.total_articles.toLocaleString('fr-FR')}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right text-slate-600 whitespace-nowrap tabular-nums">
+                    {e.total_boutiques}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-medium text-emerald-600 whitespace-nowrap tabular-nums">
+                    {Number(e.total_revenue).toLocaleString('fr-FR')}
+                  </td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap">
                     <p className={`text-xs font-mono ${isActive ? 'text-emerald-700 font-semibold' : formatted.daysSince <= 30 ? 'text-slate-700 font-medium' : 'text-slate-500'}`}>
                       {formatted.dateTimeLabel}
                     </p>
@@ -5135,8 +5147,8 @@ function UsageTab({
         </table>
       </div>
 
-      {/* Usage cards — mobile */}
-      <div className="sm:hidden space-y-2">
+      {/* Usage cards — mobile & tablet */}
+      <div className="md:hidden space-y-2">
         {sorted.map((e) => {
           const formatted = formatUsageDateTime(e.last_activity, fr);
           const isActive = formatted.daysSince <= 7;
@@ -5151,22 +5163,26 @@ function UsageTab({
                   {e.ent_statut === 'pending' ? (fr ? 'Attente' : 'Pending') : e.ent_statut === 'demo' ? (fr ? 'Démo' : 'Demo') : e.ent_statut === 'suspended' ? (fr ? 'Susp.' : 'Susp.') : (fr ? 'Active' : 'Active')}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-2 text-center">
-                <div className="bg-slate-50 rounded-lg py-1.5">
-                  <p className="text-sm font-bold text-slate-900">{e.total_depots}</p>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-center">
+                <div className="bg-slate-50 rounded-lg py-1.5 px-1">
+                  <p className="text-sm font-bold text-slate-900 tabular-nums">{e.total_depots.toLocaleString('fr-FR')}</p>
                   <p className="text-[10px] text-slate-500">{fr ? 'Dépôts' : 'Deposits'}</p>
                 </div>
-                <div className="bg-slate-50 rounded-lg py-1.5">
-                  <p className="text-sm font-bold text-slate-900">{e.total_clients}</p>
+                <div className="bg-slate-50 rounded-lg py-1.5 px-1">
+                  <p className="text-sm font-bold text-slate-900 tabular-nums">{e.total_clients.toLocaleString('fr-FR')}</p>
                   <p className="text-[10px] text-slate-500">{fr ? 'Clients' : 'Clients'}</p>
                 </div>
-                <div className="bg-slate-50 rounded-lg py-1.5">
-                  <p className="text-sm font-bold text-slate-900">{e.total_articles}</p>
+                <div className="bg-slate-50 rounded-lg py-1.5 px-1">
+                  <p className="text-sm font-bold text-slate-900 tabular-nums">{e.total_articles.toLocaleString('fr-FR')}</p>
                   <p className="text-[10px] text-slate-500">{fr ? 'Articles' : 'Items'}</p>
                 </div>
-                <div className="bg-slate-50 rounded-lg py-1.5">
-                  <p className="text-sm font-bold text-emerald-600">{Number(e.total_revenue).toLocaleString('fr-FR', { notation: 'compact', maximumFractionDigits: 1 })}</p>
-                  <p className="text-[10px] text-slate-500">CA</p>
+                <div className="bg-slate-50 rounded-lg py-1.5 px-1">
+                  <p className="text-sm font-bold text-slate-900 tabular-nums">{e.total_boutiques}</p>
+                  <p className="text-[10px] text-slate-500">{fr ? 'Boutiques' : 'Shops'}</p>
+                </div>
+                <div className="bg-slate-50 rounded-lg py-1.5 px-1 col-span-2 sm:col-span-1">
+                  <p className="text-sm font-bold text-emerald-600 tabular-nums">{Number(e.total_revenue).toLocaleString('fr-FR')}</p>
+                  <p className="text-[10px] text-slate-500">CA (FCFA)</p>
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-50 text-xs">
