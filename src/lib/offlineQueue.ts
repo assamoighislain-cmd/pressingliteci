@@ -19,6 +19,7 @@ import {
   computeNextOnlineClientCode,
   getBillingPointCode,
   optimisticPatchClient,
+  optimisticPatchDepot,
 } from '@/lib/dbOfflineHelpers';
 
 const QUEUE_KEY = 'offline_mutation_queue';
@@ -587,6 +588,9 @@ async function resolveDuplicateKeyAndMutateData(
       const nextNumero = computeNextOnlineDepotNumero(rows, boutiqueId, year, pointCode, excludedSeqs);
       if (nextNumero && nextNumero !== rejectedNum) {
         m.data = { ...m.data, numero: nextNumero };
+        if (m.data.id) {
+          optimisticPatchDepot(String(m.data.id), { numero: nextNumero }, boutiqueId);
+        }
         return true;
       }
     }

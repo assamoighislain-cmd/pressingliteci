@@ -1467,7 +1467,7 @@ export const db = {
     return cachedRead(cacheKey, async () => {
       let q = supabase
         .from('depots')
-        .select('*, clients!inner(nom, telephone, portal_code)')
+        .select('*, clients(nom, telephone, portal_code)')
         .order('created_at', { ascending: false })
         .limit(8);
       if (currentBoutiqueId) q = q.eq('boutique_id', currentBoutiqueId);
@@ -1538,26 +1538,51 @@ export const db = {
   }>> {
     const clean = term.trim();
     if (!clean || isOffline()) return [];
-    const { data, error } = await supabase
+    const normalized = clean
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .replace(/\s+/g, '');
+
+    const mapRows = (rows: Record<string, unknown>[]) =>
+      rows.map((r) => {
+        const clientObj = r.clients as { nom?: string } | null | undefined;
+        return {
+          id: String(r.id),
+          numero: r.numero != null ? String(r.numero) : null,
+          statut: String(r.statut ?? ''),
+          date_depot: r.date_depot != null ? String(r.date_depot) : null,
+          date_retrait: r.date_retrait != null ? String(r.date_retrait) : null,
+          boutique_id: r.boutique_id != null ? String(r.boutique_id) : null,
+          total: Number(r.total ?? 0),
+          client_nom: clientObj?.nom ?? null,
+        };
+      });
+
+    const primaryQuery = await supabase
       .from('depots')
       .select('id, numero, statut, date_depot, date_retrait, boutique_id, total, clients(nom)')
-      .ilike('numero', `%${clean}%`)
+      .ilike('numero', `%${normalized}%`)
       .order('created_at', { ascending: false })
-      .limit(10);
-    if (error || !Array.isArray(data)) return [];
-    return (data as Record<string, unknown>[]).map((r) => {
-      const clientObj = r.clients as { nom?: string } | null | undefined;
-      return {
-        id: String(r.id),
-        numero: r.numero != null ? String(r.numero) : null,
-        statut: String(r.statut ?? ''),
-        date_depot: r.date_depot != null ? String(r.date_depot) : null,
-        date_retrait: r.date_retrait != null ? String(r.date_retrait) : null,
-        boutique_id: r.boutique_id != null ? String(r.boutique_id) : null,
-        total: Number(r.total ?? 0),
-        client_nom: clientObj?.nom ?? null,
-      };
-    });
+      .limit(25);
+    if (primaryQuery.error || !Array.isArray(primaryQuery.data)) return [];
+    if (primaryQuery.data.length > 0) {
+      return mapRows(primaryQuery.data as Record<string, unknown>[]);
+    }
+
+    // Fallback: match by numeric sequence (e.g. "3724" from "01-D-3724-2026") to catch prefix/format mismatches
+    const seqMatch =
+      normalized.match(/D-?(\d+)(?:-\d{4})?/i) ??
+      normalized.match(/(?:^|-)(\d{3,})(?:-|$)/);
+    const seq = seqMatch?.[1];
+    if (!seq || seq === normalized) return [];
+
+    const fallbackQuery = await supabase
+      .from('depots')
+      .select('id, numero, statut, date_depot, date_retrait, boutique_id, total, clients(nom)')
+      .ilike('numero', `%${seq}%`)
+      .order('created_at', { ascending: false })
+      .limit(25);
+    if (fallbackQuery.error || !Array.isArray(fallbackQuery.data)) return [];
+    return mapRows(fallbackQuery.data as Record<string, unknown>[]);
   },
 
   async getDepotsForPlanning(): Promise<DepotWithClient[]> {
@@ -1567,7 +1592,7 @@ export const db = {
       const data = await fetchAllPages<Record<string, unknown>>((from, to) => {
         let q = supabase
           .from('depots')
-          .select('*, clients!inner(nom, telephone, portal_code)')
+          .select('*, clients(nom, telephone, portal_code)')
           .order('date_retrait_prevue', { ascending: true, nullsFirst: false })
           .order('id', { ascending: true })
           .range(from, to);
@@ -1595,7 +1620,7 @@ export const db = {
       const data = await fetchAllPages<Record<string, unknown>>((from, to) => {
         let q = supabase
           .from('depots')
-          .select('*, clients!inner(nom, telephone, portal_code), depot_articles(*)')
+          .select('*, clients(nom, telephone, portal_code), depot_articles(*)')
           .order('date_depot', { ascending: false })
           .order('id', { ascending: true })
           .range(from, to);
@@ -1639,7 +1664,7 @@ export const db = {
     if (isOffline()) return fromCache();
     let q = supabase
       .from('depots')
-      .select('*, clients!inner(nom, telephone, portal_code), depot_articles(*)')
+      .select('*, clients(nom, telephone, portal_code), depot_articles(*)')
       .eq('client_id', clientId)
       .order('date_depot', { ascending: true });
     if (currentBoutiqueId) q = q.eq('boutique_id', currentBoutiqueId);
@@ -2750,7 +2775,7 @@ export const db = {
       const data = await fetchAllPages<{ total: number; clients: { nom: string } | { nom: string }[] | null }>((from, to) => {
         let q = supabase
           .from('depots')
-          .select('total, clients!inner(nom)')
+          .select('total, clients(nom)')
           .not('statut', 'eq', 'COMMANDE')
           .order('id', { ascending: true })
           .range(from, to);
@@ -3207,7 +3232,7 @@ export const db = {
     return cachedRead(bKey('relances', currentBoutiqueId), async () => {
       let q = supabase
         .from('relances')
-        .select('*, clients!inner(nom, telephone)')
+        .select('*, clients(nom, telephone)')
         .order('date_relance', { ascending: false })
         .limit(limit);
       if (currentBoutiqueId) q = q.eq('boutique_id', currentBoutiqueId);

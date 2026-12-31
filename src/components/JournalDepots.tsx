@@ -80,7 +80,7 @@ interface EnrichedDepot {
 
 export default function JournalDepots() {
   const { t, lang } = useI18n();
-  const { role } = useAuth();
+  const { role, boutiques, currentBoutique } = useAuth();
   const [depots, setDepots] = useState<DepotWithArticles[]>([]);
   const [avances, setAvances] = useState<DepotAvance[]>([]);
   const [types, setTypes] = useState<TypeTraitement[]>([]);
@@ -100,6 +100,17 @@ export default function JournalDepots() {
     depot: DepotWithArticles;
     totalPaye: number;
   } | null>(null);
+  const [serverLookupNotices, setServerLookupNotices] = useState<Array<{
+    id: string;
+    numero: string | null;
+    statut: string;
+    date_depot: string | null;
+    date_retrait: string | null;
+    boutique_id: string | null;
+    total: number;
+    client_nom: string | null;
+  }>>([]);
+  const [lookupPending, setLookupPending] = useState(false);
 
   const canEditTraitement = role === 'commercial' || role === 'gerant' || role === 'admin';
 
@@ -241,6 +252,7 @@ export default function JournalDepots() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const compactQ = q.replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, '');
     return enrichedDepots.filter((item) => {
       if (startDate && endDate) {
         const dt = new Date(item.depot.date_depot);
@@ -250,6 +262,10 @@ export default function JournalDepots() {
       if (paymentFilter === 'paid' && item.reste > 0) return false;
       if (paymentFilter === 'unpaid' && item.reste <= 0) return false;
       if (q) {
+        const normNumero = (item.depot.numero ?? '')
+          .toLowerCase()
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          .replace(/\s+/g, '');
         const haystack = [
           item.depot.numero ?? '',
           item.clientNom,
@@ -259,11 +275,55 @@ export default function JournalDepots() {
         ]
           .join(' ')
           .toLowerCase();
-        if (!haystack.includes(q)) return false;
+        if (!haystack.includes(q) && !normNumero.includes(compactQ)) return false;
       }
       return true;
     });
   }, [enrichedDepots, startDate, endDate, statutFilter, paymentFilter, search]);
+
+  const outsidePeriodMatches = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q || !startDate || !endDate || !allowedPeriods.includes('all')) return [];
+    const compactQ = q.replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, '');
+    const inPeriodIds = new Set(filtered.map((f) => f.depot.id));
+    return enrichedDepots.filter((item) => {
+      if (inPeriodIds.has(item.depot.id)) return false;
+      const normNumero = (item.depot.numero ?? '')
+        .toLowerCase()
+        .replace(/[\u2010-\u2015\u2212]/g, '-')
+        .replace(/\s+/g, '');
+      const haystack = [
+        item.depot.numero ?? '',
+        item.clientNom,
+        item.clientTel ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q) || normNumero.includes(compactQ);
+    });
+  }, [enrichedDepots, filtered, search, startDate, endDate, allowedPeriods]);
+
+  useEffect(() => {
+    const q = search.trim();
+    if (q.length < 2 || filtered.length > 0 || outsidePeriodMatches.length > 0 || !/\d/.test(q)) {
+      setServerLookupNotices([]);
+      setLookupPending(false);
+      return;
+    }
+    let cancelled = false;
+    setLookupPending(true);
+    const timer = setTimeout(() => {
+      void db.lookupDepotsByNumero(q).then((matches) => {
+        if (cancelled) return;
+        setServerLookupNotices(matches);
+        setLookupPending(false);
+      });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [search, filtered.length, outsidePeriodMatches.length]);
 
   const stats = useMemo(() => {
     return filtered.reduce(
@@ -510,13 +570,95 @@ export default function JournalDepots() {
       {loading ? (
         <p className="text-sm text-slate-400 text-center py-8">{t('journal.loading')}</p>
       ) : filtered.length === 0 ? (
-        <div className="bg-white rounded-xl border border-slate-100 shadow-sm text-center py-12 px-4">
-          <Filter className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <p className="text-sm text-slate-500">
-            {lang === 'fr'
-              ? `Aucun dépôt trouvé pour ${periodLabel.toLowerCase()}.`
-              : `No deposits found for ${periodLabel.toLowerCase()}.`}
-          </p>
+        <div className="space-y-3">
+          {outsidePeriodMatches.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-amber-900">
+                  {lang === 'fr'
+                    ? `${outsidePeriodMatches.length} dépôt(s) correspondant(s) trouvé(s) hors de « ${periodLabel} »`
+                    : `${outsidePeriodMatches.length} matching deposit(s) found outside "${periodLabel}"`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPeriod('all');
+                    setStatutFilter('all');
+                    setPaymentFilter('all');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition-colors self-start sm:self-auto"
+                >
+                  {lang === 'fr' ? 'Afficher toutes les périodes' : 'Show all periods'}
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {outsidePeriodMatches.slice(0, 5).map((m) => (
+                  <div key={m.depot.id} className="text-xs text-amber-900 bg-white/80 border border-amber-200/70 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      {m.depot.numero ?? '—'} — {m.clientNom}
+                    </span>
+                    <span className="text-amber-700">
+                      {formatDate(m.depot.date_depot)} · {formatPrice(m.total)} · {getStatutBadge(m.depot.statut).label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {lookupPending && (
+            <p className="text-xs text-slate-400 text-center py-2">
+              {lang === 'fr' ? 'Recherche sur le serveur en cours…' : 'Searching server…'}
+            </p>
+          )}
+
+          {!lookupPending && serverLookupNotices.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2.5">
+              <p className="text-xs font-semibold text-amber-900">
+                {lang === 'fr'
+                  ? 'Dépôt(s) trouvé(s) sur le serveur hors liste locale de cette boutique'
+                  : 'Deposit(s) found on server outside this boutique local list'}
+              </p>
+              <div className="space-y-2">
+                {serverLookupNotices.map((m) => {
+                  const boutiqueName = m.boutique_id
+                    ? (boutiques.find((b) => b.id === m.boutique_id)?.nom ?? (lang === 'fr' ? 'Autre boutique' : 'Other store'))
+                    : (lang === 'fr' ? 'Aucune boutique assignée' : 'No assigned store');
+                  const isOther = Boolean(m.boutique_id && currentBoutique?.id && m.boutique_id !== currentBoutique.id);
+                  return (
+                    <div
+                      key={m.id}
+                      className="text-xs bg-white border border-amber-200/80 rounded-lg px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900">
+                          {m.numero ?? '—'} — {m.client_nom ?? (lang === 'fr' ? 'Client inconnu' : 'Unknown client')}
+                        </p>
+                        <p className="text-amber-800 mt-0.5">
+                          {m.date_depot ? `${formatDate(m.date_depot)} · ` : ''}
+                          {formatPrice(m.total)} · <strong>{getStatutBadge(m.statut).label}</strong> ·{' '}
+                          <span className={isOther ? 'font-bold text-red-700' : 'font-medium'}>
+                            {boutiqueName}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {outsidePeriodMatches.length === 0 && serverLookupNotices.length === 0 && !lookupPending && (
+            <div className="bg-white rounded-xl border border-slate-100 shadow-sm text-center py-12 px-4">
+              <Filter className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+              <p className="text-sm text-slate-500">
+                {lang === 'fr'
+                  ? `Aucun dépôt trouvé pour ${periodLabel.toLowerCase()}.`
+                  : `No deposits found for ${periodLabel.toLowerCase()}.`}
+              </p>
+            </div>
+          )}
         </div>
       ) : (
         <>

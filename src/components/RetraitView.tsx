@@ -120,14 +120,21 @@ export default function RetraitView() {
     try {
       const mapped = await db.getDepotsForRetrait();
       const lower = trimmed.toLowerCase();
+      const compactLower = lower.replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, '');
       const filtered = mapped.filter(
         (d) =>
           (d.numero ?? '').toLowerCase().includes(lower) ||
+          (d.numero ?? '').toLowerCase().replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, '').includes(compactLower) ||
           (d.client?.nom ?? '').toLowerCase().includes(lower) ||
           (d.client?.telephone ?? '').toLowerCase().includes(lower),
       );
 
-      if (filtered.length > 0) {
+      const hasExactNumeroMatch = filtered.some(
+        (d) => (d.numero ?? '').toLowerCase().replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, '') === compactLower,
+      );
+      const looksLikeNumeroSearch = /\d/.test(compactLower);
+
+      if (filtered.length > 0 && (hasExactNumeroMatch || !looksLikeNumeroSearch)) {
         setTotalMatches(filtered.length);
         setResults(filtered.slice(0, 20));
         setLookupNotices([]);
@@ -135,27 +142,31 @@ export default function RetraitView() {
         return;
       }
 
-      // Direct server lookup fallback when no match is found in the local active list
-      // (catches stale caches, legacy unscoped deposits, other boutiques, or already-retired/commande deposits)
+      // Direct server lookup fallback when no match (or no exact number match) is found locally
+      // (catches stale caches, legacy unscoped deposits, other boutiques, format differences, or already-retired/commande deposits)
       const directMatches = await db.lookupDepotsByNumero(trimmed);
+      const localIdSet = new Set(filtered.map((d) => d.id));
       const activeIdsToLoad = directMatches
         .filter(
           (m) =>
+            !localIdSet.has(m.id) &&
             (m.statut === 'EN_COURS' || m.statut === 'COLLECTE') &&
             (!currentBoutique?.id || !m.boutique_id || m.boutique_id === currentBoutique.id),
         )
         .map((m) => m.id);
 
-      const loadedActive: DepotWithArticles[] = [];
+      const loadedActive: DepotWithArticles[] = [...filtered];
       if (activeIdsToLoad.length > 0) {
         const fetched = await Promise.all(activeIdsToLoad.map((id) => db.getDepotById(id)));
         for (const item of fetched) {
-          if (item) loadedActive.push(item);
+          if (item && !localIdSet.has(item.id)) {
+            loadedActive.push(item);
+            localIdSet.add(item.id);
+          }
         }
       }
 
-      const loadedIdSet = new Set(loadedActive.map((d) => d.id));
-      const notices = directMatches.filter((m) => !loadedIdSet.has(m.id));
+      const notices = directMatches.filter((m) => !localIdSet.has(m.id));
 
       setTotalMatches(loadedActive.length);
       setResults(loadedActive.slice(0, 20));
