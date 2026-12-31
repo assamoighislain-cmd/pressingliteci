@@ -239,9 +239,153 @@ export interface ActiveLicenceInfo {
   licence_scope?: LicenceScope;
 }
 
+function getLocalIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function isCompanyWideLicence(info: ActiveLicenceInfo | null | undefined): boolean {
+  if (!info) return false;
+  return info.licence_scope === 'entreprise' || info.boutique_id === null || info.boutique_id === undefined;
+}
+
+export function isLicenceCurrentlyActive(info: ActiveLicenceInfo | null | undefined): boolean {
+  if (!info) return false;
+  if (info.statut !== 'active' && info.statut !== 'demo') return false;
+  if (typeof info.date_fin !== 'string' || info.date_fin.length < 10) return false;
+  return info.date_fin.slice(0, 10) >= getLocalIsoDate();
+}
+
+function baseLicenceCacheKey(tenantId: string): string {
+  return `offline_licence_${tenantId}`;
+}
+
+function boutiqueLicenceCacheKey(tenantId: string, boutiqueId?: string | null): string {
+  return boutiqueId ? `offline_licence_${tenantId}_${boutiqueId}` : `offline_licence_${tenantId}`;
+}
+
+function parseCachedActiveLicence(raw: string | null): ActiveLicenceInfo | null {
+  if (!raw || raw === 'null') return null;
+  try {
+    const parsed = JSON.parse(raw) as ActiveLicenceInfo | null;
+    return isLicenceCurrentlyActive(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads an active cached licence from localStorage.
+ * Always checks the company-wide cache key first so a stale per-boutique entry
+ * can never shadow an active company-wide licence.
+ * Never returns `null` (lockout) from cache — returns `undefined` instead.
+ */
+export function readCachedLicence(
+  tenantId: string,
+  boutiqueId?: string | null,
+): ActiveLicenceInfo | undefined {
+  try {
+    const baseKey = baseLicenceCacheKey(tenantId);
+    const baseRaw = localStorage.getItem(baseKey);
+    const baseLic = parseCachedActiveLicence(baseRaw);
+    if (baseLic && isCompanyWideLicence(baseLic)) {
+      return baseLic;
+    }
+
+    if (boutiqueId) {
+      const bKey = boutiqueLicenceCacheKey(tenantId, boutiqueId);
+      const bRaw = localStorage.getItem(bKey);
+      if (bRaw === 'null') {
+        localStorage.removeItem(bKey);
+      }
+      const bLic = parseCachedActiveLicence(bRaw);
+      if (bLic) return bLic;
+    }
+
+    if (baseRaw === 'null') {
+      localStorage.removeItem(baseKey);
+    }
+    return baseLic ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Safely persists licence status in localStorage without ever writing literal `"null"` lockouts.
+ * Writing an active company-wide licence refreshes the base key and clears stale per-boutique keys.
+ */
+export function writeCachedLicence(
+  tenantId: string,
+  info: ActiveLicenceInfo | null,
+  boutiqueId?: string | null,
+): void {
+  try {
+    const baseKey = baseLicenceCacheKey(tenantId);
+    if (info && isLicenceCurrentlyActive(info)) {
+      if (isCompanyWideLicence(info)) {
+        localStorage.setItem(baseKey, JSON.stringify(info));
+        const prefix = `${baseKey}_`;
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(prefix)) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => localStorage.removeItem(k));
+      } else {
+        localStorage.setItem(boutiqueLicenceCacheKey(tenantId, boutiqueId), JSON.stringify(info));
+      }
+      return;
+    }
+
+    if (info === null) {
+      // Confirmed online that neither a company-wide nor this boutique's licence is active
+      localStorage.removeItem(baseKey);
+      if (boutiqueId) {
+        localStorage.removeItem(boutiqueLicenceCacheKey(tenantId, boutiqueId));
+      }
+    }
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
+function normalizeLicenceRpcRow(data: unknown): ActiveLicenceInfo | null {
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row !== 'object') return null;
+  const candidate = row as Partial<ActiveLicenceInfo>;
+  if (candidate.statut !== 'active' && candidate.statut !== 'demo') return null;
+  if (typeof candidate.date_fin !== 'string' || !candidate.date_fin) return null;
+  return {
+    statut: candidate.statut,
+    date_fin: candidate.date_fin,
+    type_licence: candidate.type_licence || 'licence',
+    boutique_id: candidate.boutique_id ?? null,
+    licence_scope: candidate.licence_scope,
+  };
+}
+
+function isSignatureMissingError(err: { message?: string; code?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    err.code === 'PGRST202' ||
+    err.code === '42883' ||
+    msg.includes('function') ||
+    msg.includes('p_boutique_id') ||
+    msg.includes('does not exist')
+  );
+}
+
 /**
  * Fetches the active licence for a specific boutique via `get_licence_status(p_boutique_id)`.
- * Falls back gracefully to legacy 0-arg `get_licence_status()` if the new migration is not yet applied.
+ * Double-checks session validity, company-wide licence (`p_boutique_id: null`), and
+ * `get_boutiques_licence_statuses()` before ever confirming `{ ok: true, licence: null }`.
  * Returns `{ ok: false }` on network/auth errors so callers never accidentally lock out users.
  */
 export async function fetchActiveBoutiqueLicence(
@@ -251,18 +395,104 @@ export async function fetchActiveBoutiqueLicence(
     const res = await supabase.rpc('get_licence_status', {
       p_boutique_id: boutiqueId ?? null,
     });
+
     if (!res.error) {
-      const rows = res.data as ActiveLicenceInfo[] | null;
-      return { ok: true, licence: rows && rows.length > 0 ? rows[0] : null };
+      const primary = normalizeLicenceRpcRow(res.data);
+      if (primary) {
+        return { ok: true, licence: primary };
+      }
+
+      // Guard against transient unauthenticated race where auth.uid() is NULL and RPC returns 0 rows without error
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr || !sessionData.session?.access_token) {
+        return { ok: false };
+      }
+
+      // Double-check 1: Explicit company-wide lookup if boutiqueId was supplied (protects against stale boutiqueId)
+      if (boutiqueId) {
+        const companyRes = await supabase.rpc('get_licence_status', {
+          p_boutique_id: null,
+        });
+        if (companyRes.error) {
+          if (!isSignatureMissingError(companyRes.error)) {
+            return { ok: false };
+          }
+        } else {
+          const companyRow = normalizeLicenceRpcRow(companyRes.data);
+          if (companyRow && isCompanyWideLicence(companyRow)) {
+            return { ok: true, licence: companyRow };
+          }
+        }
+      }
+
+      // Double-check 2: Verify via get_boutiques_licence_statuses() for any active company-wide licence
+      // or an active licence matching the requested boutiqueId
+      const statusRes = await supabase.rpc('get_boutiques_licence_statuses');
+      if (statusRes.error) {
+        if (!isSignatureMissingError(statusRes.error)) {
+          return { ok: false };
+        }
+      } else if (Array.isArray(statusRes.data)) {
+        const rows = statusRes.data as BoutiqueLicenceStatus[];
+        const activeCompanyRow = rows.find(
+          (r) => r.licence_scope === 'entreprise' && Boolean(r.is_active) && Boolean(r.date_fin),
+        );
+        if (activeCompanyRow && activeCompanyRow.date_fin) {
+          return {
+            ok: true,
+            licence: {
+              statut: activeCompanyRow.statut === 'demo' ? 'demo' : 'active',
+              date_fin: activeCompanyRow.date_fin,
+              type_licence: activeCompanyRow.type_licence || 'annuelle',
+              boutique_id: null,
+              licence_scope: 'entreprise',
+            },
+          };
+        }
+
+        if (boutiqueId) {
+          const matchingRow = rows.find(
+            (r) => r.boutique_id === boutiqueId && Boolean(r.is_active) && Boolean(r.date_fin),
+          );
+          if (matchingRow && matchingRow.date_fin) {
+            return {
+              ok: true,
+              licence: {
+                statut: matchingRow.statut === 'demo' ? 'demo' : 'active',
+                date_fin: matchingRow.date_fin,
+                type_licence: matchingRow.type_licence || 'mensuelle',
+                boutique_id: matchingRow.boutique_id,
+                licence_scope: 'boutique',
+              },
+            };
+          }
+        } else {
+          const defaultRow = rows.find((r) => r.is_default) ?? rows[0];
+          if (defaultRow && Boolean(defaultRow.is_active) && defaultRow.date_fin) {
+            return {
+              ok: true,
+              licence: {
+                statut: defaultRow.statut === 'demo' ? 'demo' : 'active',
+                date_fin: defaultRow.date_fin,
+                type_licence: defaultRow.type_licence || 'mensuelle',
+                boutique_id: defaultRow.licence_scope === 'entreprise' ? null : defaultRow.boutique_id,
+                licence_scope: defaultRow.licence_scope === 'entreprise' ? 'entreprise' : 'boutique',
+              },
+            };
+          }
+        }
+      }
+
+      return { ok: true, licence: null };
     }
+
     // If function signature doesn't accept p_boutique_id yet (legacy DB), fall back to 0-arg call
-    const msg = (res.error.message || '').toLowerCase();
-    if (msg.includes('function') || msg.includes('p_boutique_id') || res.error.code === 'PGRST202') {
+    if (isSignatureMissingError(res.error)) {
       const legacyRes = await supabase.rpc('get_licence_status');
       if (legacyRes.error) return { ok: false };
-      const rows = legacyRes.data as ActiveLicenceInfo[] | null;
-      return { ok: true, licence: rows && rows.length > 0 ? rows[0] : null };
+      return { ok: true, licence: normalizeLicenceRpcRow(legacyRes.data) };
     }
+
     return { ok: false };
   } catch {
     return { ok: false };

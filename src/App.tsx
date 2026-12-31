@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Layout, { View, isViewAllowedForRole } from '@/components/Layout';
 import Dashboard from '@/components/Dashboard';
 import DepotForm from '@/components/DepotForm';
@@ -36,7 +36,14 @@ import { useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import { setCurrentBoutiqueId, db } from '@/lib/db';
-import { fetchActiveBoutiqueLicence, type ActiveLicenceInfo } from '@/lib/licences';
+import {
+  fetchActiveBoutiqueLicence,
+  isCompanyWideLicence,
+  isLicenceCurrentlyActive,
+  readCachedLicence,
+  writeCachedLicence,
+  type ActiveLicenceInfo,
+} from '@/lib/licences';
 import { connectRealtimeSync } from '@/lib/realtimeSync';
 import { useRealtimeSync } from '@/hooks/useRealtimeSync';
 import { useOfflineStatus } from '@/hooks/useOfflineStatus';
@@ -44,33 +51,6 @@ import { usePushNotifications, notifyCompanyDemoLicencePush } from '@/hooks/useP
 import { Loader2, Clock, LogOut, ShieldCheck, BellRing, KeyRound, CheckCircle2, Building2, Copy, Check, Send, RefreshCw } from 'lucide-react';
 
 type LicenceInfo = ActiveLicenceInfo;
-
-function licenceCacheKey(tenantId: string, boutiqueId?: string | null): string {
-  return boutiqueId ? `offline_licence_${tenantId}_${boutiqueId}` : `offline_licence_${tenantId}`;
-}
-
-function readCachedLicence(tenantId: string, boutiqueId?: string | null): LicenceInfo | null | undefined {
-  try {
-    const raw =
-      localStorage.getItem(licenceCacheKey(tenantId, boutiqueId)) ??
-      localStorage.getItem(`offline_licence_${tenantId}`);
-    if (!raw) return undefined;
-    return JSON.parse(raw) as LicenceInfo | null;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCachedLicence(tenantId: string, info: LicenceInfo | null, boutiqueId?: string | null): void {
-  try {
-    localStorage.setItem(licenceCacheKey(tenantId, boutiqueId), JSON.stringify(info));
-    if (!boutiqueId) {
-      localStorage.setItem(`offline_licence_${tenantId}`, JSON.stringify(info));
-    }
-  } catch {
-    // Ignore
-  }
-}
 
 function getInitialViewFromShortcut(): View {
   try {
@@ -113,6 +93,7 @@ function WorkspaceApp() {
     window.scrollTo({ top: 0 });
   };
 
+  const lastTenantIdRef = useRef<string | null>(tenantId ?? null);
   const [licenceStatus, setLicenceStatus] = useState<null | LicenceInfo | undefined>(() =>
     tenantId ? readCachedLicence(tenantId, currentBoutique?.id) : undefined,
   );
@@ -194,11 +175,23 @@ function WorkspaceApp() {
 
   useEffect(() => {
     if (user && tenantId && !isSuperAdmin) {
+      const tenantChanged = lastTenantIdRef.current !== tenantId;
+      lastTenantIdRef.current = tenantId;
       const targetBoutiqueId = currentBoutique?.id ?? null;
       const cachedLic = readCachedLicence(tenantId, targetBoutiqueId);
+
+      // Keep any active company-wide licence while switching boutiques or re-verifying
+      // (never carry state across different tenants, and never keep a stale null across switches)
+      setLicenceStatus((prev) => {
+        if (cachedLic) return cachedLic;
+        if (!tenantChanged && prev && isCompanyWideLicence(prev) && isLicenceCurrentlyActive(prev)) {
+          return prev;
+        }
+        return undefined;
+      });
+
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        // Offline: trust cached licence (or allow offline work if not yet cached)
-        setLicenceStatus(cachedLic !== undefined ? cachedLic : undefined);
+        // Offline: never block work if no active licence is cached
         return;
       }
 
@@ -207,7 +200,10 @@ function WorkspaceApp() {
         if (cancelled) return;
         if (!res.ok) {
           // Never set licenceStatus=null on error (e.g. offline, captive portal, expired JWT before refresh)
-          setLicenceStatus(cachedLic !== undefined ? cachedLic : undefined);
+          setLicenceStatus((prev) => {
+            if (!tenantChanged && prev && isLicenceCurrentlyActive(prev)) return prev;
+            return cachedLic ?? undefined;
+          });
           return;
         }
         writeCachedLicence(tenantId, res.licence, targetBoutiqueId);
@@ -216,6 +212,9 @@ function WorkspaceApp() {
       return () => {
         cancelled = true;
       };
+    } else {
+      lastTenantIdRef.current = null;
+      setLicenceStatus(undefined);
     }
   }, [user, tenantId, isSuperAdmin, currentBoutique?.id]);
 

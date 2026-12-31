@@ -84,8 +84,12 @@ export default function LicencePaymentPanel({
   const [error, setError] = useState<string | null>(null);
   const [checkout, setCheckout] = useState<ActiveCheckout | null>(null);
   const [justActivated, setJustActivated] = useState(false);
+  const [autoUnlocking, setAutoUnlocking] = useState(false);
 
   const pollTimerRef = useRef<number | null>(null);
+  const onActivatedRef = useRef(onActivated);
+  onActivatedRef.current = onActivated;
+  const autoUnlockedRef = useRef(false);
 
   const loadData = useCallback(async () => {
     const [nextStatuses, nextPaiements] = await Promise.all([
@@ -94,6 +98,28 @@ export default function LicencePaymentPanel({
     ]);
     setStatuses(nextStatuses);
     setPaiements(nextPaiements);
+
+    if (mode === 'blocking') {
+      const targetId = preselectedBoutiqueId ?? currentBoutique?.id ?? null;
+      const hasActiveCompany = nextStatuses.some(
+        (s) => s.licence_scope === 'entreprise' && s.is_active,
+      );
+      const targetIsActive = Boolean(
+        targetId && nextStatuses.some((s) => s.boutique_id === targetId && s.is_active),
+      );
+      if (hasActiveCompany || targetIsActive) {
+        setAutoUnlocking(true);
+        setLoading(false);
+        if (!autoUnlockedRef.current) {
+          autoUnlockedRef.current = true;
+          onActivatedRef.current?.();
+        }
+        return;
+      }
+      autoUnlockedRef.current = false;
+      setAutoUnlocking(false);
+    }
+
     setLoading(false);
 
     // Pre-select target boutique if nothing selected yet
@@ -109,7 +135,7 @@ export default function LicencePaymentPanel({
       if (expiredIds.length > 0) return expiredIds;
       return nextStatuses.length > 0 ? [nextStatuses[0].boutique_id] : [];
     });
-  }, [boutiques, currentBoutique?.id, preselectedBoutiqueId]);
+  }, [boutiques, currentBoutique?.id, preselectedBoutiqueId, mode]);
 
   useEffect(() => {
     void loadData();
@@ -297,6 +323,65 @@ export default function LicencePaymentPanel({
   }
 
   const boutiqueNameById = new Map(statuses.map((s) => [s.boutique_id, s.boutique_nom]));
+
+  if (mode === 'blocking' && (loading || autoUnlocking || activeCompanyLicence)) {
+    const showActiveCompany = Boolean(activeCompanyLicence || autoUnlocking);
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4 py-8">
+        <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-8 text-center space-y-4">
+          {showActiveCompany ? (
+            <>
+              <div className="w-12 h-12 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center mx-auto">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-lg font-bold text-slate-900">
+                  {activeCompanyLicence
+                    ? lang === 'fr'
+                      ? 'Licence Entreprise active'
+                      : 'Active Company License'
+                    : lang === 'fr'
+                      ? 'Licence d’exploitation active'
+                      : 'Active Operating License'}
+                </h1>
+                <p className="text-sm text-slate-500">
+                  {lang === 'fr'
+                    ? 'Ouverture automatique de votre espace en cours…'
+                    : 'Opening your workspace automatically…'}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-2">
+                <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                <button
+                  type="button"
+                  onClick={() => onActivatedRef.current?.()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
+                >
+                  {lang === 'fr' ? 'Accéder à mon espace' : 'Open workspace'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <Loader2 className="w-7 h-7 text-sky-500 animate-spin mx-auto" />
+              <div className="space-y-1">
+                <h1 className="text-base font-semibold text-slate-900">
+                  {lang === 'fr'
+                    ? 'Vérification de votre licence…'
+                    : 'Checking your license…'}
+                </h1>
+                <p className="text-xs text-slate-500">
+                  {lang === 'fr'
+                    ? 'Merci de patienter un instant.'
+                    : 'Please wait a moment.'}
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const content = (
     <div className="space-y-6">

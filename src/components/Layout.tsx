@@ -11,7 +11,12 @@ import { enableAutoSync } from '@/lib/offlineQueue';
 import { getLastCacheRefreshAt } from '@/lib/readCache';
 import { useRealtimeSync } from '@/hooks/useRealtimeSync';
 import { useAuth, type UserRole } from '@/lib/auth';
-import { fetchActiveBoutiqueLicence, formatLicenceTypeLabel } from '@/lib/licences';
+import {
+  fetchActiveBoutiqueLicence,
+  formatLicenceTypeLabel,
+  readCachedLicence,
+  writeCachedLicence,
+} from '@/lib/licences';
 
 function playPickupSound() {
   try {
@@ -282,6 +287,7 @@ export default function Layout({ currentView, onNavigate, children }: LayoutProp
     if (tenantId && !isSuperAdmin && isOnline) {
       void fetchActiveBoutiqueLicence(currentBoutique?.id).then((res) => {
         if (!res.ok) return;
+        writeCachedLicence(tenantId, res.licence, currentBoutique?.id);
         setLicenceInfo(res.licence);
       });
     }
@@ -289,19 +295,13 @@ export default function Layout({ currentView, onNavigate, children }: LayoutProp
 
   useEffect(() => {
     if (tenantId && !isSuperAdmin) {
-      try {
-        const cachedRaw =
-          (currentBoutique?.id
-            ? localStorage.getItem(`offline_licence_${tenantId}_${currentBoutique.id}`)
-            : null) ?? localStorage.getItem(`offline_licence_${tenantId}`);
-        if (cachedRaw) setLicenceInfo(JSON.parse(cachedRaw));
-      } catch {
-        // Ignore
-      }
+      const cached = readCachedLicence(tenantId, currentBoutique?.id);
+      if (cached) setLicenceInfo(cached);
       if (!isOnline) return;
       let cancelled = false;
       void fetchActiveBoutiqueLicence(currentBoutique?.id).then((res) => {
         if (cancelled || !res.ok) return;
+        writeCachedLicence(tenantId, res.licence, currentBoutique?.id);
         setLicenceInfo(res.licence);
       });
       return () => {

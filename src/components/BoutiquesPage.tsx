@@ -45,6 +45,7 @@ import {
   Lock,
   KeyRound,
   CreditCard,
+  Eye,
 } from 'lucide-react';
 
 interface BoutiquesPageProps {
@@ -503,8 +504,22 @@ export default function BoutiquesPage({ onOpenLicences }: BoutiquesPageProps = {
                             onClick={onOpenLicences}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-current/20 text-[11px] font-semibold hover:bg-white/80 transition-colors flex-shrink-0"
                           >
-                            <CreditCard className="w-3 h-3" />
-                            {lang === 'fr' ? 'Payer' : 'Pay'}
+                            {st.is_active && st.licence_scope === 'entreprise' && !expiringSoon ? (
+                              <>
+                                <Eye className="w-3 h-3" />
+                                {lang === 'fr' ? 'Voir' : 'View'}
+                              </>
+                            ) : st.is_active && expiringSoon ? (
+                              <>
+                                <CreditCard className="w-3 h-3" />
+                                {lang === 'fr' ? 'Renouveler' : 'Renew'}
+                              </>
+                            ) : (
+                              <>
+                                <CreditCard className="w-3 h-3" />
+                                {lang === 'fr' ? 'Payer' : 'Pay'}
+                              </>
+                            )}
                           </button>
                         )}
                       </div>
