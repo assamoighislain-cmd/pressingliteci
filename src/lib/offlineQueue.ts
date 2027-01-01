@@ -303,6 +303,22 @@ export async function getPendingMutationsForTableAsync(table: string): Promise<Q
   return Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
+/**
+ * Returns true if an insert mutation for `(table, rowId)` is currently queued in memory
+ * (used to keep child `depot_articles` / `depot_avances` strictly queued behind their parent depot).
+ */
+export function hasPendingOfflineInsert(table: string, rowId: string): boolean {
+  if (!rowId) return false;
+  return memoryQueue.some(
+    (m) =>
+      m.table === table &&
+      m.operation === 'insert' &&
+      m.status !== 'failed' &&
+      belongsToActiveTenant(m) &&
+      String(m.data.id ?? '') === rowId,
+  );
+}
+
 function genId(): string {
   return `offline_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
@@ -703,6 +719,20 @@ async function executeSingleMutation(
         }
         if (attempt < 4 && (await resolveDuplicateKeyAndMutateData(m, msg, excludedSeqs))) {
           continue;
+        }
+      }
+
+      if (
+        (m.table === 'depot_articles' || m.table === 'depot_avances') &&
+        /foreign key constraint|23503/i.test(msg)
+      ) {
+        const parentDepotId = String(m.data.depot_id ?? '');
+        if (parentDepotId && hasPendingOfflineInsert('depots', parentDepotId)) {
+          return {
+            ok: false,
+            transient: true,
+            error: 'En attente de synchronisation du dépôt parent…',
+          };
         }
       }
 

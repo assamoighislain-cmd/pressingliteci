@@ -371,14 +371,18 @@ export function setCached<T>(key: string, data: T): void {
   writeLocalStorageEntry(key, entry);
 }
 
+const pendingKeyUpdates = new Map<string, Promise<void>>();
+
 /**
  * Safely updates a cached entry without EVER wiping an IndexedDB-only list with a partial item.
  * If the entry is already in memory/localStorage, updates synchronously (0ms).
  * Otherwise loads the full existing entry from IndexedDB first, applies the updater, and saves.
+ * Async updates on the same key are serialized so consecutive calls (e.g. insert depot then
+ * attach depot_articles) never race against stale IndexedDB reads.
  */
 export function updateCached<T>(key: string, updater: (current: T | null) => T | null): void {
   const currentSync = getCached<T>(key);
-  if (currentSync !== null) {
+  if (currentSync !== null && !pendingKeyUpdates.has(key)) {
     const next = updater(currentSync);
     if (next !== null) {
       setCached(key, next);
@@ -386,15 +390,25 @@ export function updateCached<T>(key: string, updater: (current: T | null) => T |
     return;
   }
 
-  // Not in sync memory/localStorage yet — load from IndexedDB/scope fallback BEFORE writing
-  // so we never overwrite a full persisted list with a single optimistic item!
-  void (async () => {
-    const persisted = await getCachedWithScopeFallbackAsync<T>(key);
-    const next = updater(persisted);
-    if (next !== null) {
-      setCached(key, next);
-    }
-  })();
+  // Not in sync memory/localStorage yet (or an earlier async update is in flight) —
+  // serialize on the key's promise chain so consecutive updates never overwrite each other!
+  const prev = pendingKeyUpdates.get(key) ?? Promise.resolve();
+  const task = prev
+    .catch(() => {})
+    .then(async () => {
+      const latestSync = getCached<T>(key);
+      const base = latestSync !== null ? latestSync : await getCachedWithScopeFallbackAsync<T>(key);
+      const next = updater(base);
+      if (next !== null) {
+        setCached(key, next);
+      }
+    })
+    .finally(() => {
+      if (pendingKeyUpdates.get(key) === task) {
+        pendingKeyUpdates.delete(key);
+      }
+    });
+  pendingKeyUpdates.set(key, task);
 }
 
 export function markCacheRefreshedNow(): void {

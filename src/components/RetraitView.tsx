@@ -850,6 +850,13 @@ export default function RetraitView() {
               </span>
             </div>
             <div className="space-y-2">
+              {selected.articles.length === 0 && (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-3 py-2.5">
+                  {lang === 'fr'
+                    ? 'Aucun article enregistré sur le serveur pour ce dépôt (vérifiez la synchronisation du poste de saisie).'
+                    : 'No billed items stored on server for this deposit (check offline sync on the creating terminal).'}
+                </p>
+              )}
               {selected.articles.map((art) => {
                 const isWithdrawn = !!art.date_retrait;
                 return (
@@ -1574,7 +1581,13 @@ export default function RetraitView() {
                 setAvances([]);
                 setSuccessData(null);
                 setSelected(depot);
-                const avs = await db.getAvancesForDepot(depot.id);
+                const [fresh, avs] = await Promise.all([
+                  db.getDepotById(depot.id),
+                  db.getAvancesForDepot(depot.id),
+                ]);
+                if (fresh) {
+                  setSelected((prev) => (prev?.id === fresh.id ? fresh : prev));
+                }
                 setAvances(avs);
               }}
               className="w-full flex items-center justify-between p-4 rounded-xl border border-slate-100 bg-white hover:border-emerald-200 hover:shadow-sm transition-all text-left group"

@@ -111,6 +111,8 @@ export default function JournalDepots() {
     client_nom: string | null;
   }>>([]);
   const [lookupPending, setLookupPending] = useState(false);
+  const [loadingArticlesIds, setLoadingArticlesIds] = useState<Set<string>>(new Set());
+  const [emptyVerifiedIds, setEmptyVerifiedIds] = useState<Set<string>>(new Set());
 
   const canEditTraitement = role === 'commercial' || role === 'gerant' || role === 'admin';
 
@@ -340,11 +342,39 @@ export default function JournalDepots() {
   }, [filtered]);
 
   function toggleExpand(id: string) {
+    const willExpand = !expandedIds.has(id);
     setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
+    });
+    if (!willExpand) return;
+    const target = depots.find((d) => d.id === id);
+    if (!target || (target.articles ?? []).length > 0 || loadingArticlesIds.has(id)) return;
+    setLoadingArticlesIds((prev) => new Set(prev).add(id));
+    void db.getDepotById(id).then((fresh) => {
+      setLoadingArticlesIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      if (fresh && (fresh.articles ?? []).length > 0) {
+        setDepots((prev) => prev.map((d) => (d.id === id ? { ...d, articles: fresh.articles } : d)));
+        setEmptyVerifiedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      } else {
+        setEmptyVerifiedIds((prev) => new Set(prev).add(id));
+      }
+    }).catch(() => {
+      setLoadingArticlesIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     });
   }
 
@@ -792,7 +822,7 @@ export default function JournalDepots() {
                                   })()}
                                 </div>
 
-                                {(item.depot.articles ?? []).length > 0 && (
+                                {(item.depot.articles ?? []).length > 0 ? (
                                   <div className="bg-white rounded-lg border border-slate-200/80 divide-y divide-slate-100">
                                     {item.depot.articles.map((art) => {
                                       const details = [art.couleur, art.signe_particulier, art.griffe]
@@ -815,7 +845,17 @@ export default function JournalDepots() {
                                       );
                                     })}
                                   </div>
-                                )}
+                                ) : loadingArticlesIds.has(item.depot.id) ? (
+                                  <p className="text-xs text-slate-400 italic">
+                                    {lang === 'fr' ? 'Chargement des articles facturés…' : 'Loading billed items…'}
+                                  </p>
+                                ) : emptyVerifiedIds.has(item.depot.id) ? (
+                                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-3 py-2">
+                                    {lang === 'fr'
+                                      ? 'Aucun article enregistré sur le serveur pour ce dépôt (vérifiez la synchronisation du poste de saisie).'
+                                      : 'No billed items stored on server for this deposit (check offline sync on the creating terminal).'}
+                                  </p>
+                                ) : null}
 
                                 {item.depot.notes && (
                                   <p className="text-xs text-slate-500 flex items-start gap-1.5">
@@ -905,7 +945,7 @@ export default function JournalDepots() {
                         )}
                       </div>
 
-                      {(item.depot.articles ?? []).length > 0 && (
+                      {(item.depot.articles ?? []).length > 0 ? (
                         <div className="bg-white rounded-lg border border-slate-200/70 divide-y divide-slate-100">
                           {item.depot.articles.map((art) => (
                             <div key={art.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
@@ -918,7 +958,17 @@ export default function JournalDepots() {
                             </div>
                           ))}
                         </div>
-                      )}
+                      ) : loadingArticlesIds.has(item.depot.id) ? (
+                        <p className="text-xs text-slate-400 italic">
+                          {lang === 'fr' ? 'Chargement des articles facturés…' : 'Loading billed items…'}
+                        </p>
+                      ) : emptyVerifiedIds.has(item.depot.id) ? (
+                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-3 py-2">
+                          {lang === 'fr'
+                            ? 'Aucun article enregistré sur le serveur pour ce dépôt.'
+                            : 'No billed items stored on server for this deposit.'}
+                        </p>
+                      ) : null}
 
                       {item.depot.notes && (
                         <p className="text-xs text-slate-500">{item.depot.notes}</p>

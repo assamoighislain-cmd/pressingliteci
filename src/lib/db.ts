@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import { enqueueMutation, onPostSync, getPendingMutationsForTableAsync } from '@/lib/offlineQueue';
+import { enqueueMutation, onPostSync, getPendingMutationsForTableAsync, hasPendingOfflineInsert } from '@/lib/offlineQueue';
 import { notifyRealtimeMutation } from '@/lib/realtimeSync';
 import {
   cachedRead,
@@ -385,15 +385,16 @@ const MAX_PAGINATED_ROWS = 100000;
 
 async function fetchAllPages<T>(
   fetchPage: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>,
+  pageSize = SUPABASE_PAGE_SIZE,
 ): Promise<T[]> {
   const all: T[] = [];
-  for (let from = 0; from < MAX_PAGINATED_ROWS; from += SUPABASE_PAGE_SIZE) {
-    const { data, error } = await fetchPage(from, from + SUPABASE_PAGE_SIZE - 1);
+  for (let from = 0; from < MAX_PAGINATED_ROWS; from += pageSize) {
+    const { data, error } = await fetchPage(from, from + pageSize - 1);
     throwIfNetworkError(error);
     if (error) throw new Error(error.message);
     const page = (data as T[] | null) ?? [];
     all.push(...page);
-    if (page.length < SUPABASE_PAGE_SIZE) break;
+    if (page.length < pageSize) break;
   }
   return all;
 }
@@ -465,6 +466,15 @@ export async function insert<T = Record<string, unknown>>(config: InsertConfig):
     return enqueueOfflineInsert<T>(config, rows);
   }
 
+  // If the parent depot insert timed out / was queued offline while navigator.onLine is still true,
+  // queue child depot_articles/depot_avances right behind it so they never fail with a FK error and get lost!
+  const hasQueuedParentDepot =
+    (config.table === 'depot_articles' || config.table === 'depot_avances') &&
+    rows.some((r) => hasPendingOfflineInsert('depots', String(r.depot_id ?? '')));
+  if (hasQueuedParentDepot) {
+    return enqueueOfflineInsert<T>(config, rows);
+  }
+
   try {
     const runInsert = async (payloadRows: Record<string, unknown>[]) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -489,7 +499,11 @@ export async function insert<T = Record<string, unknown>>(config: InsertConfig):
     }
 
     if (error) {
-      if (QUEUEABLE_TABLES.has(config.table) && isLikelyNetworkError(error)) {
+      const isChildFkRace =
+        (config.table === 'depot_articles' || config.table === 'depot_avances') &&
+        /foreign key constraint|23503/i.test(error.message || '') &&
+        currentRows.some((r) => hasPendingOfflineInsert('depots', String(r.depot_id ?? '')));
+      if (QUEUEABLE_TABLES.has(config.table) && (isLikelyNetworkError(error) || isChildFkRace)) {
         return enqueueOfflineInsert<T>(config, currentRows);
       }
       return { data: null, error: error.message };
@@ -1502,7 +1516,7 @@ export const db = {
           .range(from, to);
         if (boutiqueAtStart) q = q.eq('boutique_id', boutiqueAtStart);
         return q;
-      });
+      }, 250);
       const mapped = data.map((depot) => ({
         ...depot,
         total: Number(depot.total),
@@ -1626,7 +1640,7 @@ export const db = {
           .range(from, to);
         if (boutiqueAtStart) q = q.eq('boutique_id', boutiqueAtStart);
         return q;
-      });
+      }, 250);
       const mapped = data.map((depot) => ({
         ...depot,
         total: Number(depot.total),
@@ -1810,11 +1824,45 @@ export const db = {
   },
 
   async getDepotById(id: string): Promise<DepotWithArticles | null> {
-    const fromCache = () => {
+    const mapArticle = (a: Record<string, unknown>): DepotArticle => ({
+      ...(a as unknown as DepotArticle),
+      prix_unitaire: Number(a.prix_unitaire ?? 0),
+      prix_traitement: Number(a.prix_traitement ?? 0),
+      quantite: Number(a.quantite ?? 1),
+      nb_pieces: Number(a.nb_pieces ?? 1),
+      prix_total: Number(a.prix_total ?? 0),
+    });
+
+    const mergePendingArticles = async (existing: DepotArticle[]): Promise<DepotArticle[]> => {
+      try {
+        const pending = await getPendingMutationsForTableAsync('depot_articles');
+        const extra = pending
+          .filter((m) => m.operation === 'insert' && String(m.data.depot_id ?? '') === id)
+          .map((m) => mapArticle(m.data));
+        if (extra.length === 0) return existing;
+        const seen = new Set(existing.map((a) => a.id));
+        const merged = [...existing];
+        for (const row of extra) {
+          if (!seen.has(row.id)) {
+            merged.push(row);
+            seen.add(row.id);
+          }
+        }
+        return merged;
+      } catch {
+        return existing;
+      }
+    };
+
+    const fromCache = async () => {
       const all = getScopedCached<DepotWithArticles[]>('all_depots', currentBoutiqueId) ?? [];
       const retrait = getScopedCached<DepotWithArticles[]>('depots_retrait', currentBoutiqueId) ?? [];
-      return all.find((d) => d.id === id) ?? retrait.find((d) => d.id === id) ?? null;
+      const found = all.find((d) => d.id === id) ?? retrait.find((d) => d.id === id) ?? null;
+      if (!found) return null;
+      const mergedArticles = await mergePendingArticles(found.articles ?? []);
+      return { ...found, articles: mergedArticles };
     };
+
     if (isOffline()) return fromCache();
     const { data, error } = await supabase
       .from('depots')
@@ -1822,8 +1870,24 @@ export const db = {
       .eq('id', id)
       .maybeSingle();
     if (error) return isLikelyNetworkError(error) ? fromCache() : null;
-    if (!data) return null;
+    if (!data) return fromCache();
+
     const d = data as Record<string, unknown>;
+    let rawArticles = (d.depot_articles as Record<string, unknown>[] | null) ?? [];
+
+    // Direct fallback query in case the embedded PostgREST join returned empty
+    if (rawArticles.length === 0) {
+      const directRes = await supabase
+        .from('depot_articles')
+        .select('*')
+        .eq('depot_id', id)
+        .order('created_at', { ascending: true });
+      if (!directRes.error && Array.isArray(directRes.data) && directRes.data.length > 0) {
+        rawArticles = directRes.data as Record<string, unknown>[];
+      }
+    }
+
+    const articles = await mergePendingArticles(rawArticles.map(mapArticle));
     return {
       ...d,
       total: Number(d.total),
@@ -1831,14 +1895,7 @@ export const db = {
       coefficient: Number(d.coefficient),
       taux_remise: d.taux_remise != null ? Number(d.taux_remise) : null,
       montant_remise: d.montant_remise != null ? Number(d.montant_remise) : null,
-      articles: ((d.depot_articles as Record<string, unknown>[]) ?? []).map((a) => ({
-        ...a,
-        prix_unitaire: Number(a.prix_unitaire),
-        prix_traitement: Number(a.prix_traitement),
-        quantite: Number(a.quantite),
-        nb_pieces: Number(a.nb_pieces),
-        prix_total: Number(a.prix_total),
-      })) as DepotArticle[],
+      articles,
       client: (d.clients ?? null) as { nom: string; telephone: string } | null,
     } as DepotWithArticles;
   },
