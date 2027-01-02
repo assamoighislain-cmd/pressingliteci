@@ -80,7 +80,7 @@ interface EnrichedDepot {
 
 export default function JournalDepots() {
   const { t, lang } = useI18n();
-  const { role, boutiques, currentBoutique } = useAuth();
+  const { role, currentBoutique } = useAuth();
   const [depots, setDepots] = useState<DepotWithArticles[]>([]);
   const [avances, setAvances] = useState<DepotAvance[]>([]);
   const [types, setTypes] = useState<TypeTraitement[]>([]);
@@ -313,11 +313,16 @@ export default function JournalDepots() {
       return;
     }
     let cancelled = false;
+    setServerLookupNotices([]);
     setLookupPending(true);
+    const activeBoutiqueId = currentBoutique?.id ?? null;
     const timer = setTimeout(() => {
       void db.lookupDepotsByNumero(q).then((matches) => {
         if (cancelled) return;
-        setServerLookupNotices(matches);
+        const scoped = activeBoutiqueId
+          ? matches.filter((m) => m.boutique_id === activeBoutiqueId)
+          : matches;
+        setServerLookupNotices(scoped);
         setLookupPending(false);
       });
     }, 300);
@@ -325,7 +330,7 @@ export default function JournalDepots() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [search, filtered.length, outsidePeriodMatches.length]);
+  }, [search, filtered.length, outsidePeriodMatches.length, currentBoutique?.id]);
 
   const stats = useMemo(() => {
     return filtered.reduce(
@@ -646,35 +651,26 @@ export default function JournalDepots() {
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2.5">
               <p className="text-xs font-semibold text-amber-900">
                 {lang === 'fr'
-                  ? 'Dépôt(s) trouvé(s) sur le serveur hors liste locale de cette boutique'
-                  : 'Deposit(s) found on server outside this boutique local list'}
+                  ? 'Dépôt(s) de ce point de vente trouvé(s) sur le serveur hors liste locale'
+                  : 'Deposit(s) for this store found on server outside local list'}
               </p>
               <div className="space-y-2">
-                {serverLookupNotices.map((m) => {
-                  const boutiqueName = m.boutique_id
-                    ? (boutiques.find((b) => b.id === m.boutique_id)?.nom ?? (lang === 'fr' ? 'Autre boutique' : 'Other store'))
-                    : (lang === 'fr' ? 'Aucune boutique assignée' : 'No assigned store');
-                  const isOther = Boolean(m.boutique_id && currentBoutique?.id && m.boutique_id !== currentBoutique.id);
-                  return (
-                    <div
-                      key={m.id}
-                      className="text-xs bg-white border border-amber-200/80 rounded-lg px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900">
-                          {m.numero ?? '—'} — {m.client_nom ?? (lang === 'fr' ? 'Client inconnu' : 'Unknown client')}
-                        </p>
-                        <p className="text-amber-800 mt-0.5">
-                          {m.date_depot ? `${formatDate(m.date_depot)} · ` : ''}
-                          {formatPrice(m.total)} · <strong>{getStatutBadge(m.statut).label}</strong> ·{' '}
-                          <span className={isOther ? 'font-bold text-red-700' : 'font-medium'}>
-                            {boutiqueName}
-                          </span>
-                        </p>
-                      </div>
+                {serverLookupNotices.map((m) => (
+                  <div
+                    key={m.id}
+                    className="text-xs bg-white border border-amber-200/80 rounded-lg px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">
+                        {m.numero ?? '—'} — {m.client_nom ?? (lang === 'fr' ? 'Client inconnu' : 'Unknown client')}
+                      </p>
+                      <p className="text-amber-800 mt-0.5">
+                        {m.date_depot ? `${formatDate(m.date_depot)} · ` : ''}
+                        {formatPrice(m.total)} · <strong>{getStatutBadge(m.statut).label}</strong>
+                      </p>
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
             </div>
           )}

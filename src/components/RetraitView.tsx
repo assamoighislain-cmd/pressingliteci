@@ -143,15 +143,16 @@ export default function RetraitView() {
       }
 
       // Direct server lookup fallback when no match (or no exact number match) is found locally
-      // (catches stale caches, legacy unscoped deposits, other boutiques, format differences, or already-retired/commande deposits)
-      const directMatches = await db.lookupDepotsByNumero(trimmed);
+      // (catches stale caches, format differences, or already-retired/commande deposits in the current boutique)
+      const directMatches = (await db.lookupDepotsByNumero(trimmed)).filter(
+        (m) => !currentBoutique?.id || m.boutique_id === currentBoutique.id,
+      );
       const localIdSet = new Set(filtered.map((d) => d.id));
       const activeIdsToLoad = directMatches
         .filter(
           (m) =>
             !localIdSet.has(m.id) &&
-            (m.statut === 'EN_COURS' || m.statut === 'COLLECTE') &&
-            (!currentBoutique?.id || !m.boutique_id || m.boutique_id === currentBoutique.id),
+            (m.statut === 'EN_COURS' || m.statut === 'COLLECTE'),
         )
         .map((m) => m.id);
 
@@ -1503,10 +1504,6 @@ export default function RetraitView() {
             {lang === 'fr' ? 'Dépôt trouvé hors liste des retraits en cours' : 'Deposit found outside active pickup list'}
           </p>
           {lookupNotices.map((m) => {
-            const otherBoutique = m.boutique_id && currentBoutique?.id && m.boutique_id !== currentBoutique.id
-              ? boutiques.find((b) => b.id === m.boutique_id)
-              : null;
-            const isOtherBoutique = Boolean(m.boutique_id && currentBoutique?.id && m.boutique_id !== currentBoutique.id);
             const statutLabel =
               m.statut === 'RETIRE'
                 ? (lang === 'fr' ? 'Déjà retiré' : 'Already withdrawn')
@@ -1527,16 +1524,9 @@ export default function RetraitView() {
                   <p className="text-xs text-amber-800 mt-0.5">
                     {lang === 'fr' ? 'Statut :' : 'Status:'} <strong>{statutLabel}</strong>
                     {m.date_retrait && ` (${formatDate(m.date_retrait)})`}
-                    {isOtherBoutique && (
-                      <>
-                        {' · '}
-                        {lang === 'fr' ? 'Boutique :' : 'Store:'}{' '}
-                        <strong>{otherBoutique?.nom ?? (lang === 'fr' ? 'Autre boutique' : 'Other store')}</strong>
-                      </>
-                    )}
                   </p>
                 </div>
-                {!isOtherBoutique && (m.statut === 'RETIRE' || m.statut === 'COMMANDE') && (
+                {(m.statut === 'RETIRE' || m.statut === 'COMMANDE') && (
                   <button
                     type="button"
                     onClick={async () => {

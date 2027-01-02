@@ -1550,6 +1550,7 @@ export const db = {
     total: number;
     client_nom: string | null;
   }>> {
+    const bid = currentBoutiqueId;
     const clean = term.trim();
     if (!clean || isOffline()) return [];
     const normalized = clean
@@ -1557,26 +1558,30 @@ export const db = {
       .replace(/\s+/g, '');
 
     const mapRows = (rows: Record<string, unknown>[]) =>
-      rows.map((r) => {
-        const clientObj = r.clients as { nom?: string } | null | undefined;
-        return {
-          id: String(r.id),
-          numero: r.numero != null ? String(r.numero) : null,
-          statut: String(r.statut ?? ''),
-          date_depot: r.date_depot != null ? String(r.date_depot) : null,
-          date_retrait: r.date_retrait != null ? String(r.date_retrait) : null,
-          boutique_id: r.boutique_id != null ? String(r.boutique_id) : null,
-          total: Number(r.total ?? 0),
-          client_nom: clientObj?.nom ?? null,
-        };
-      });
+      rows
+        .map((r) => {
+          const clientObj = r.clients as { nom?: string } | null | undefined;
+          return {
+            id: String(r.id),
+            numero: r.numero != null ? String(r.numero) : null,
+            statut: String(r.statut ?? ''),
+            date_depot: r.date_depot != null ? String(r.date_depot) : null,
+            date_retrait: r.date_retrait != null ? String(r.date_retrait) : null,
+            boutique_id: r.boutique_id != null ? String(r.boutique_id) : null,
+            total: Number(r.total ?? 0),
+            client_nom: clientObj?.nom ?? null,
+          };
+        })
+        .filter((r) => (bid ? r.boutique_id === bid : true));
 
-    const primaryQuery = await supabase
+    let primaryReq = supabase
       .from('depots')
       .select('id, numero, statut, date_depot, date_retrait, boutique_id, total, clients(nom)')
       .ilike('numero', `%${normalized}%`)
       .order('created_at', { ascending: false })
       .limit(25);
+    if (bid) primaryReq = primaryReq.eq('boutique_id', bid);
+    const primaryQuery = await primaryReq;
     if (primaryQuery.error || !Array.isArray(primaryQuery.data)) return [];
     if (primaryQuery.data.length > 0) {
       return mapRows(primaryQuery.data as Record<string, unknown>[]);
@@ -1589,12 +1594,14 @@ export const db = {
     const seq = seqMatch?.[1];
     if (!seq || seq === normalized) return [];
 
-    const fallbackQuery = await supabase
+    let fallbackReq = supabase
       .from('depots')
       .select('id, numero, statut, date_depot, date_retrait, boutique_id, total, clients(nom)')
       .ilike('numero', `%${seq}%`)
       .order('created_at', { ascending: false })
       .limit(25);
+    if (bid) fallbackReq = fallbackReq.eq('boutique_id', bid);
+    const fallbackQuery = await fallbackReq;
     if (fallbackQuery.error || !Array.isArray(fallbackQuery.data)) return [];
     return mapRows(fallbackQuery.data as Record<string, unknown>[]);
   },
@@ -1824,6 +1831,7 @@ export const db = {
   },
 
   async getDepotById(id: string): Promise<DepotWithArticles | null> {
+    const bid = currentBoutiqueId;
     const mapArticle = (a: Record<string, unknown>): DepotArticle => ({
       ...(a as unknown as DepotArticle),
       prix_unitaire: Number(a.prix_unitaire ?? 0),
@@ -1855,24 +1863,27 @@ export const db = {
     };
 
     const fromCache = async () => {
-      const all = getScopedCached<DepotWithArticles[]>('all_depots', currentBoutiqueId) ?? [];
-      const retrait = getScopedCached<DepotWithArticles[]>('depots_retrait', currentBoutiqueId) ?? [];
+      const all = getScopedCached<DepotWithArticles[]>('all_depots', bid) ?? [];
+      const retrait = getScopedCached<DepotWithArticles[]>('depots_retrait', bid) ?? [];
       const found = all.find((d) => d.id === id) ?? retrait.find((d) => d.id === id) ?? null;
       if (!found) return null;
+      if (bid && found.boutique_id !== bid) return null;
       const mergedArticles = await mergePendingArticles(found.articles ?? []);
       return { ...found, articles: mergedArticles };
     };
 
     if (isOffline()) return fromCache();
-    const { data, error } = await supabase
+    let q = supabase
       .from('depots')
       .select('*, clients(nom, telephone, portal_code), depot_articles(*)')
-      .eq('id', id)
-      .maybeSingle();
+      .eq('id', id);
+    if (bid) q = q.eq('boutique_id', bid);
+    const { data, error } = await q.maybeSingle();
     if (error) return isLikelyNetworkError(error) ? fromCache() : null;
     if (!data) return fromCache();
 
     const d = data as Record<string, unknown>;
+    if (bid && d.boutique_id !== bid) return null;
     let rawArticles = (d.depot_articles as Record<string, unknown>[] | null) ?? [];
 
     // Direct fallback query in case the embedded PostgREST join returned empty
@@ -3734,7 +3745,8 @@ export const db = {
   },
 
   async getDepotsForCommissions(): Promise<DepotWithClient[]> {
-    const cacheKey = 'all_depots_commissions';
+    const bid = currentBoutiqueId;
+    const cacheKey = bKey('all_depots_commissions', bid);
     return cachedRead(cacheKey, async () => {
       const tId = await getTenantId();
       const rows = await fetchAllPages<Record<string, unknown>>((from, to) => {
@@ -3744,6 +3756,7 @@ export const db = {
           .order('date_depot', { ascending: false })
           .range(from, to);
         if (tId) q = q.eq('tenant_id', tId);
+        if (bid) q = q.eq('boutique_id', bid);
         return q;
       });
       return rows.map((r) => ({

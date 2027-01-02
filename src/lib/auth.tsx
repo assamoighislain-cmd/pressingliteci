@@ -208,6 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   function setBoutique(b: Boutique) {
+    if (memberBoutiqueIdRef.current && b.id !== memberBoutiqueIdRef.current) return;
     setCurrentBoutique(b);
     setCurrentBoutiqueId(b.id);
     try {
