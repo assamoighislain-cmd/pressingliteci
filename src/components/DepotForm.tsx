@@ -935,6 +935,40 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
           ? Math.round((totalFinal * effectiveCommissionRate) / 100)
           : null;
 
+      // Validate article numeric fields BEFORE creating the parent depot so invalid values can never create an empty invoice
+      const preparedArticles = articles.map((a) => {
+        const designation = a.designation.trim();
+        const prixTrait = parseFloat(a.prix_unitaire);
+        const qte = parseInt(a.quantite, 10);
+        const piecesParArticle = parseInt(a.nb_pieces, 10);
+        if (
+          !designation ||
+          !Number.isFinite(prixTrait) ||
+          !Number.isFinite(qte) ||
+          qte < 1 ||
+          !Number.isFinite(piecesParArticle) ||
+          piecesParArticle < 1
+        ) {
+          throw new Error(
+            lang === 'fr'
+              ? `Article invalide : "${designation || '—'}". Vérifiez le prix, la quantité et le nombre de pièces.`
+              : `Invalid item: "${designation || '—'}". Check price, quantity, and piece count.`,
+          );
+        }
+        const basePu = coef !== 0 ? prixTrait / coef : prixTrait;
+        return {
+          designation,
+          prix_unitaire: Number.isFinite(basePu) ? basePu : prixTrait,
+          prix_traitement: prixTrait,
+          quantite: qte,
+          nb_pieces: piecesParArticle,
+          prix_total: prixTrait * qte,
+          couleur: a.couleur.trim() || null,
+          signe_particulier: a.signe_particulier.trim() || null,
+          griffe: a.griffe.trim() || null,
+        };
+      });
+
       const depotData = await db.insertDepot({
         numero,
         client_id: selectedClient.id,
@@ -962,27 +996,25 @@ export default function DepotForm({ onDone }: { onDone: () => void }) {
       const createdDepot = depotData.data;
       if (!createdDepot) throw new Error(depotData.error ?? (lang === 'fr' ? 'Erreur lors de la création du dépôt' : 'Error creating deposit'));
 
-      const articlesToInsert = articles.map((a) => {
-        const prixTrait = parseFloat(a.prix_unitaire);
-        const qte = parseInt(a.quantite);
-        const piecesParArticle = parseInt(a.nb_pieces);
-        const basePu = coef !== 0 ? prixTrait / coef : prixTrait;
-        return {
-          depot_id: createdDepot.id,
-          designation: a.designation.trim(),
-          prix_unitaire: basePu,
-          prix_traitement: prixTrait,
-          quantite: qte,
-          nb_pieces: piecesParArticle,
-          prix_total: prixTrait * qte,
-          couleur: a.couleur.trim() || null,
-          signe_particulier: a.signe_particulier.trim() || null,
-          griffe: a.griffe.trim() || null,
-        };
-      });
+      const depotBoutiqueId = createdDepot.boutique_id ?? currentBoutique?.id ?? null;
+      const depotTenantId = (createdDepot as unknown as { tenant_id?: string | null }).tenant_id ?? null;
+      const articlesToInsert = preparedArticles.map((a) => ({
+        depot_id: createdDepot.id,
+        ...(depotBoutiqueId ? { boutique_id: depotBoutiqueId } : {}),
+        ...(depotTenantId ? { tenant_id: depotTenantId } : {}),
+        ...a,
+      }));
 
-      const articlesError = await db.insertDepotArticles(articlesToInsert);
-      if (articlesError) throw new Error(articlesError);
+      let articlesError = await db.insertDepotArticles(articlesToInsert);
+      if (articlesError) {
+        // Automatic single retry before rolling back the parent depot
+        articlesError = await db.insertDepotArticles(articlesToInsert);
+      }
+      if (articlesError) {
+        // Roll back the orphan empty invoice so it can never remain in the DB with 0 articles
+        await db.deleteDepot(createdDepot.id).catch(() => {});
+        throw new Error(articlesError);
+      }
 
       // The first payment line is stored in depots.avance_amount + depots.mode_reglement.
       // Any additional payment lines are stored in depot_avances so there is zero double-counting

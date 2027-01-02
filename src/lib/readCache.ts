@@ -146,7 +146,19 @@ export function isLikelyNetworkError(err: unknown): boolean {
     lower.includes('authsessionmissing') ||
     lower.includes('aborterror') ||
     lower.includes('timeout') ||
-    lower.includes('timed out')
+    lower.includes('timed out') ||
+    lower.includes('bad gateway') ||
+    lower.includes('service unavailable') ||
+    lower.includes('gateway time-out') ||
+    lower.includes('gateway timeout') ||
+    lower.includes('pgrst002') ||
+    lower.includes('pgrst003') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout') ||
+    lower.includes('socket hang up') ||
+    lower.includes('connection terminated') ||
+    lower.includes('connection reset') ||
+    /\b(502|503|504)\b/.test(lower)
   );
 }
 

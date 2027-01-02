@@ -399,6 +399,99 @@ async function fetchAllPages<T>(
   return all;
 }
 
+function mapDepotArticleRow(a: Record<string, unknown>): DepotArticle {
+  return {
+    ...(a as unknown as DepotArticle),
+    prix_unitaire: Number(a.prix_unitaire ?? 0),
+    prix_traitement: Number(a.prix_traitement ?? 0),
+    quantite: Number(a.quantite ?? 1),
+    nb_pieces: Number(a.nb_pieces ?? 1),
+    prix_total: Number(a.prix_total ?? 0),
+  };
+}
+
+/**
+ * Fallback batch loader for depot lists:
+ * If PostgREST's embedded `depot_articles(*)` join returns empty for any depot
+ * (e.g. embedded row limits or legacy rows with boutique_id IS NULL), fetch those
+ * child rows directly by `depot_id` in paginated chunks and merge any pending
+ * offline `depot_articles` inserts.
+ */
+async function hydrateMissingDepotArticles(depots: DepotWithArticles[]): Promise<DepotWithArticles[]> {
+  if (depots.length === 0) return depots;
+
+  const missingIds = depots
+    .filter((d) => !d.articles || d.articles.length === 0)
+    .map((d) => d.id);
+
+  const recoveredByDepot = new Map<string, DepotArticle[]>();
+
+  if (missingIds.length > 0 && !isOffline()) {
+    const CHUNK_SIZE = 80;
+    for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
+      const chunk = missingIds.slice(i, i + CHUNK_SIZE);
+      try {
+        const rows = await fetchAllPages<Record<string, unknown>>((from, to) =>
+          supabase
+            .from('depot_articles')
+            .select('*')
+            .in('depot_id', chunk)
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to),
+        );
+        for (const r of rows) {
+          const art = mapDepotArticleRow(r);
+          const list = recoveredByDepot.get(art.depot_id) ?? [];
+          list.push(art);
+          recoveredByDepot.set(art.depot_id, list);
+        }
+      } catch {
+        // Ignore fallback failure (offline/RLS) and still merge pending local inserts below
+      }
+    }
+  }
+
+  const pendingByDepot = new Map<string, DepotArticle[]>();
+  try {
+    const pending = await getPendingMutationsForTableAsync('depot_articles');
+    for (const m of pending) {
+      if (m.operation !== 'insert') continue;
+      const dId = String(m.data.depot_id ?? '');
+      if (!dId) continue;
+      const list = pendingByDepot.get(dId) ?? [];
+      list.push(mapDepotArticleRow(m.data));
+      pendingByDepot.set(dId, list);
+    }
+  } catch {
+    // Ignore IDB errors
+  }
+
+  if (recoveredByDepot.size === 0 && pendingByDepot.size === 0) {
+    return depots;
+  }
+
+  return depots.map((d) => {
+    const base =
+      d.articles && d.articles.length > 0
+        ? d.articles
+        : (recoveredByDepot.get(d.id) ?? []);
+    const pendingExtras = pendingByDepot.get(d.id);
+    if (!pendingExtras || pendingExtras.length === 0) {
+      return base === d.articles ? d : { ...d, articles: base };
+    }
+    const seen = new Set(base.map((a) => a.id));
+    const merged = [...base];
+    for (const extra of pendingExtras) {
+      if (!seen.has(extra.id)) {
+        merged.push(extra);
+        seen.add(extra.id);
+      }
+    }
+    return { ...d, articles: merged };
+  });
+}
+
 async function withWriteTimeout<R>(promiseLike: PromiseLike<R>, timeoutMs = FAST_WRITE_TIMEOUT_MS): Promise<R> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -1534,9 +1627,10 @@ export const db = {
         })),
         client: depot.clients ?? null,
       })) as DepotWithArticles[];
-      if (mapped.length === 0) await assertSafeToCacheEmptyList(cacheKey);
-      observeDepotNumeros(mapped, boutiqueAtStart);
-      return mapped;
+      const hydrated = await hydrateMissingDepotArticles(mapped);
+      if (hydrated.length === 0) await assertSafeToCacheEmptyList(cacheKey);
+      observeDepotNumeros(hydrated, boutiqueAtStart);
+      return hydrated;
     }, []);
   },
 
@@ -1668,9 +1762,10 @@ export const db = {
         })),
         client: depot.clients ?? null,
       })) as DepotWithArticles[];
-      if (mapped.length === 0) await assertSafeToCacheEmptyList(cacheKey);
-      observeDepotNumeros(mapped, boutiqueAtStart);
-      return mapped;
+      const hydrated = await hydrateMissingDepotArticles(mapped);
+      if (hydrated.length === 0) await assertSafeToCacheEmptyList(cacheKey);
+      observeDepotNumeros(hydrated, boutiqueAtStart);
+      return hydrated;
     }, []);
   },
 
@@ -1691,7 +1786,7 @@ export const db = {
     if (currentBoutiqueId) q = q.eq('boutique_id', currentBoutiqueId);
     const { data, error } = await q;
     if (error) return isLikelyNetworkError(error) ? fromCache() : [];
-    return ((data as Record<string, unknown>[]) ?? []).map((depot) => ({
+    const mapped = ((data as Record<string, unknown>[]) ?? []).map((depot) => ({
       ...depot,
       total: Number(depot.total),
       avance_amount: depot.avance_amount != null ? Number(depot.avance_amount) : null,
@@ -1708,6 +1803,7 @@ export const db = {
       })),
       client: depot.clients ?? null,
     })) as DepotWithArticles[];
+    return hydrateMissingDepotArticles(mapped);
   },
 
   async insertDepot(row: Record<string, unknown>): Promise<{ data: Depot | null; error: string | null }> {
@@ -1807,7 +1903,10 @@ export const db = {
     const result = await insert<Record<string, unknown>[]>({ table: 'depot_articles', rows });
     if (!result.error) {
       const insertedRows = Array.isArray(result.data) ? result.data : rows;
-      optimisticAttachDepotArticles(insertedRows, currentBoutiqueId);
+      const targetBoutiqueId =
+        (typeof insertedRows[0]?.boutique_id === 'string' && insertedRows[0].boutique_id) ||
+        currentBoutiqueId;
+      optimisticAttachDepotArticles(insertedRows, targetBoutiqueId);
     }
     return result.error;
   },

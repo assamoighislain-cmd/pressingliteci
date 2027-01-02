@@ -159,8 +159,11 @@ async function replayMutationRest(m, authMeta) {
 
       // 401 (expired token), 408, 429, 5xx -> transient so foreground tab refreshes token & retries
       const transient = res.status === 401 || res.status === 408 || res.status === 429 || res.status >= 500;
-      // Duplicate key needs foreground RPC code regeneration -> leave for foreground or next sync
-      if (text.includes('duplicate key') || res.status === 409) {
+      // Duplicate key or child FK waiting on parent insert -> leave for foreground or next sync
+      const isChildFkWait =
+        (m.table === 'depot_articles' || m.table === 'depot_avances') &&
+        /foreign key|23503/i.test(text);
+      if (text.includes('duplicate key') || res.status === 409 || isChildFkWait) {
         return { ok: false, transient: true, error: text };
       }
       return { ok: false, transient, error: text };

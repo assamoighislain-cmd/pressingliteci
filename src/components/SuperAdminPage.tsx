@@ -1849,7 +1849,7 @@ WHERE e.id = ${safeId};`;
     setSuccess(null);
 
     try {
-      const updates: Record<string, unknown> = {
+      let updates: Record<string, unknown> = {
         type_licence: editLicenceType,
         boutique_id: editLicenceBoutiqueId ? editLicenceBoutiqueId : null,
         date_debut: editLicenceStart,
@@ -1860,16 +1860,60 @@ WHERE e.id = ${safeId};`;
         updates.prix = parseFloat(editLicencePrix) || 0;
       }
 
-      const { error } = await supabase
-        .from('licences')
-        .update(updates)
-        .eq('id', editLicence.id);
+      let droppedBoutiqueId = false;
+      let updateErr: { message: string } | null = null;
 
-      if (error) {
-        setError(error.message);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const res = await supabase
+          .from('licences')
+          .update(updates)
+          .eq('id', editLicence.id);
+        updateErr = res.error;
+        if (!updateErr) break;
+
+        const msg = updateErr.message || '';
+        const missingColMatch = msg.match(
+          /Could not find the '([^']+)' column of 'licences' in the schema cache/i,
+        );
+        const missingCol = missingColMatch?.[1];
+        if (missingCol && missingCol in updates) {
+          if (missingCol === 'boutique_id') droppedBoutiqueId = true;
+          const next = { ...updates };
+          delete next[missingCol];
+          updates = next;
+          continue;
+        }
+        if (/boutique_id/i.test(msg) && 'boutique_id' in updates) {
+          droppedBoutiqueId = true;
+          const next = { ...updates };
+          delete next.boutique_id;
+          updates = next;
+          continue;
+        }
+        if (
+          /licences_type_licence_check|type_licence/i.test(msg) &&
+          updates.type_licence !== 'demo' &&
+          updates.type_licence !== 'annuelle'
+        ) {
+          updates = { ...updates, type_licence: 'annuelle' };
+          continue;
+        }
+        break;
+      }
+
+      if (updateErr) {
+        setError(updateErr.message);
       } else {
         notifyRealtimeMutation('licences', true);
-        setSuccess(lang === 'fr' ? 'Licence modifiée avec succès' : 'License updated successfully');
+        if (droppedBoutiqueId && editLicenceBoutiqueId) {
+          setSuccess(
+            lang === 'fr'
+              ? 'Licence modifiée (affectation boutique ignorée : colonne boutique_id absente de la base)'
+              : 'License updated (store assignment skipped: boutique_id column missing in database)',
+          );
+        } else {
+          setSuccess(lang === 'fr' ? 'Licence modifiée avec succès' : 'License updated successfully');
+        }
         setEditLicence(null);
         await loadEntreprises(true);
       }
